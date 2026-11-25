@@ -41,11 +41,7 @@
             </div>
             <button type="button" class="btn btn-danger" id="removeProviderBtn" hidden>移除此渠道覆盖</button>
           </div>
-          <div class="manual-provider-row">
-            <input type="text" id="customProviderInput" placeholder="手动添加渠道 ID（例如 xingchiapi 或 new-provider-10）">
-            <button type="button" class="btn" id="addProviderBtn">添加渠道策略</button>
-          </div>
-          <p class="hint" id="providerHint">建议全局保持关闭，只给会提示「已满 XX 轮对话 / 模型已回复 XX 轮」的渠道单独开启；路由组与备用渠道会按实际命中的渠道独立生效。</p>
+          <p class="hint" id="providerHint">从上方选择渠道，开启「启用会话折叠」并保存即可单独配置；建议全局保持关闭。路由组与备用渠道会按实际命中的渠道独立生效。</p>
           <div class="provider-chips" id="configuredChips"></div>
         </section>
 

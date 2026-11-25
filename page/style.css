@@ -184,17 +184,6 @@ fieldset {
   pointer-events: none;
 }
 
-.manual-provider-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.manual-provider-row input {
-  flex: 1 1 220px;
-}
-
 .provider-chips {
   display: flex;
   flex-wrap: wrap;

@@ -128,6 +128,18 @@ test("page/app.js 默认值、自动推算水位、预设与后端配置校验�
   assert.deepEqual(Array.from(logic.parseListInput("codex, claude-code\nopencode")), ["codex", "claude-code", "opencode"])
 })
 
+test("渠道配置保留下拉选择入口，移除手动输入与添加按钮及其绑定", () => {
+  const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
+  const app = fs.readFileSync(path.join(rootDir, "page/app.js"), "utf8")
+  const css = fs.readFileSync(path.join(rootDir, "page/style.css"), "utf8")
+  assert.ok(html.includes('id="providerSelect"'), "下拉选择渠道入口应保留")
+  assert.ok(html.includes('id="removeProviderBtn"'), "已有渠道配置仍应允许移除")
+  assert.ok(html.includes("从上方选择渠道"), "应说明选择渠道后直接配置的路径")
+  for (const removed of ["customProviderInput", "addProviderBtn", "manual-provider-row"]) {
+    assert.ok(![html, app, css].some((source) => source.includes(removed)), "不应残留手动添加入口或引用：" + removed)
+  }
+})
+
 test("页面所有下拉框复用统一容器和箭头，保留原生选择控件", () => {
   const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
   const css = fs.readFileSync(path.join(rootDir, "page/style.css"), "utf8")

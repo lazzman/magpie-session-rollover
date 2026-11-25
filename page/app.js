@@ -700,7 +700,7 @@
 
   function handleFormInteraction(ev) {
     var target = ev && ev.target
-    if (target && (target.id === "providerSelect" || target.id === "customProviderInput")) return
+    if (target && target.id === "providerSelect") return
     if (target && target.id === "wmMaxTurns") {
       syncDerivedTurnsFromInput()
     } else if (target && target.id === "wmMaxSteps") {
@@ -713,20 +713,6 @@
     $("providerSelect").addEventListener("change", function (ev) {
       state.scope = ev.target.value
       state.notice = null
-      renderAll()
-    })
-
-    $("addProviderBtn").addEventListener("click", function () {
-      var rawId = $("customProviderInput").value.trim()
-      if (!rawId) return
-      state.notice = null
-      if (!Object.prototype.hasOwnProperty.call(state.doc.providers, rawId)) {
-        var next = mergePolicy(state.doc, null)
-        next.enabled = true
-        state.doc.providers[rawId] = next
-      }
-      $("customProviderInput").value = ""
-      state.scope = rawId
       renderAll()
     })
 
