@@ -114,6 +114,8 @@ test("全局模式不重复执行：onRequest 已处理后 onProvider 直接跳�
   const reqOut = onRequest(body, ctx)
   assert.ok(reqOut)
   assert.equal(ctx.state.sessionRollover.appliedAt, "request")
+  assert.deepEqual(ctx.state.sessionRollover.report.limits, { maxTurns: 20, triggerTurns: 18, maxSteps: 100, triggerSteps: 90 })
+  assert.equal(ctx.state.sessionRollover.report.turnCountMode, "logical")
 
   const provOut = onProvider(reqOut, { ...ctx, provider: { id: "new-provider-10", model: "gpt-6.1-sol" } })
   assert.equal(provOut, undefined)

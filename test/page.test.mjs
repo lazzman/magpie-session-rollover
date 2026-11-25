@@ -23,7 +23,10 @@ test("package.json 正确声明 magpie.page 与 providers:list 权限且静态�
   assert.ok(Array.isArray(pkg.magpie.permissions) && pkg.magpie.permissions.includes("providers:list"))
   assert.ok(pkg.files.includes("page"))
 
-  for (const rel of ["page/index.html", "page/style.css", "page/app.js", "page/icon.svg"]) {
+  assert.equal(pkg.main, "./page-service.js")
+  assert.equal(pkg.magpie.page.service.port, 3491)
+  assert.ok(pkg.files.includes("server"))
+  for (const rel of ["page/index.html", "page/style.css", "page/app.js", "page/start.js", "page/icon.svg", "page-service.js", "server/page-service.js"]) {
     assert.ok(fs.existsSync(path.join(rootDir, rel)), "缺失配置页文件: " + rel)
   }
 })
@@ -128,6 +131,185 @@ test("page/app.js 默认值、自动推算水位、预设与后端配置校验�
   assert.deepEqual(Array.from(logic.parseListInput("codex, claude-code\nopencode")), ["codex", "claude-code", "opencode"])
 })
 
+test("诊断概览按当前范围取最近请求，并显示实际轮数、步数与折叠结果", () => {
+  const logic = loadPageLogic()
+  const latestOther = { timestamp: "2026-11-25 19:10:03", report: { provider: "provider-b" } }
+  const latestCurrent = {
+    timestamp: "2026-11-25 19:10:02",
+    report: {
+      provider: "provider-a",
+      protocol: "responses",
+      stepCountMode: "tool-calls",
+      folded: true,
+      sessionKeyRotated: true,
+      generationTag: "g0t2s1",
+      metrics: {
+        rawVisibleTurns: 18,
+        finalVisibleTurns: 4,
+        rawSteps: 91,
+        finalVisibleSteps: 7,
+        archiveChunkCount: 3,
+        intraTurnChunkCount: 2,
+      },
+    },
+  }
+  const olderCurrent = { timestamp: "2026-11-25 19:09:58", report: { provider: "provider-a" } }
+  const entries = [latestOther, latestCurrent, olderCurrent]
+
+  assert.equal(logic.latestDiagnosticEntry(entries, "provider-a"), latestCurrent)
+  assert.equal(logic.latestDiagnosticEntry(entries, "__global__"), latestOther)
+  assert.equal(logic.latestDiagnosticEntry([], "provider-a"), null)
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.getDiagnosticOverview(latestCurrent))),
+    {
+      provider: "provider-a",
+      timestamp: "2026-11-25 19:10:02",
+      protocol: "responses",
+      turns: "18 → 4",
+      stepLabel: "工具调用次数",
+      steps: "91 → 7",
+      folded: "已折叠",
+      foldTone: "success",
+      foldDetails: "整轮档案块 3 · 轮内步骤档案块 2",
+      sessionKey: "已切换",
+      generation: "g0t2s1",
+    },
+  )
+})
+
+test("请求仪表使用日志内的上限，旧日志降级为保留比例且缺失计数不伪装为零", () => {
+  const logic = loadPageLogic()
+  const report = {
+    limits: { maxTurns: 20, triggerTurns: 18, maxSteps: 100, triggerSteps: 90 },
+    metrics: { rawVisibleTurns: 18, finalVisibleTurns: 4, rawSteps: 248, finalVisibleSteps: 81 },
+  }
+  const gauge = logic.getDiagnosticGauge(report, "steps")
+  assert.equal(gauge.beforeFill, 100)
+  assert.equal(gauge.afterFill, 81)
+  assert.equal(gauge.percentage, 81)
+  assert.equal(gauge.limit, 100)
+  assert.equal(gauge.trigger, 90)
+  assert.equal(gauge.tone, "normal")
+  const legacy = logic.getDiagnosticGauge({ metrics: report.metrics }, "steps")
+  assert.equal(legacy.limit, null)
+  assert.equal(legacy.percentage, 33)
+  assert.equal(logic.getDiagnosticGauge({ metrics: { rawSteps: 0, finalVisibleSteps: 0 } }, "steps").percentage, null)
+  assert.equal(logic.getDiagnosticGauge(null, "steps").after, null)
+  assert.equal(logic.getDiagnosticGauge({ limits: report.limits, metrics: { rawSteps: 0, finalVisibleSteps: 0 } }, "steps").percentage, 0)
+  assert.equal(logic.getDiagnosticGauge({ limits: report.limits, metrics: { rawSteps: 95, finalVisibleSteps: 91 } }, "steps").tone, "warning")
+  const over = logic.getDiagnosticGauge({ limits: report.limits, metrics: { rawSteps: 125, finalVisibleSteps: 110 } }, "steps")
+  assert.equal(over.tone, "error")
+  assert.equal(over.percentage, 110)
+  assert.equal(over.afterFill, 100)
+})
+
+test("请求对比图按范围与协议口径隔离，最多保留最近十二点且按时间正序展示", () => {
+  const logic = loadPageLogic()
+  const entries = Array.from({ length: 15 }, (_, index) => ({
+    timestamp: "2026-11-25 19:10:" + String(59 - index).padStart(2, "0"),
+    report: { provider: "p1", protocol: "responses", stepCountMode: "model-turns", turnCountMode: "logical", metrics: { rawVisibleTurns: 20 - index, finalVisibleTurns: 4, rawSteps: 248 - index, finalVisibleSteps: 81 } },
+  }))
+  entries.splice(1, 0, { report: { ...entries[0].report, provider: "p2" } })
+  entries.splice(2, 0, { report: { ...entries[0].report, stepCountMode: "tool-calls" } })
+  entries.splice(3, 0, { report: { ...entries[0].report, protocol: "anthropic" } })
+  entries.splice(4, 0, { report: { ...entries[0].report, metrics: {} } })
+  const trend = logic.getDiagnosticTrend(entries, "p1", "steps")
+  assert.equal(trend.points.length, 12)
+  assert.equal(trend.points[0].before, 237)
+  assert.equal(trend.points[11].before, 248)
+  assert.equal(trend.max, 250)
+  assert.ok(trend.points.every((point) => point.provider === "p1"))
+  assert.equal(logic.getDiagnosticTrend([], "p1", "turns").points.length, 0)
+})
+
+test("请求表现按渠道统计成功率、耗时与错误分布，取消和未知结果不进入分母", () => {
+  const logic = loadPageLogic()
+  const entries = [
+    { timestamp: "2026-11-25T11:10:09Z", provider: "p1", outcome: "unknown", durationMs: null },
+    { timestamp: "2026-11-25T11:10:08Z", provider: "p1", outcome: "success", durationMs: 0 },
+    { timestamp: "2026-11-25T11:10:07Z", provider: "p1", outcome: "failure", errorCategory: "rate-limit", durationMs: 2000 },
+    { timestamp: "2026-11-25T11:10:06Z", provider: "p1", outcome: "canceled", durationMs: 5000 },
+    { timestamp: "2026-11-25T11:10:05Z", provider: "p2", outcome: "failure", errorCategory: "auth", durationMs: 1000 },
+  ]
+  const summary = logic.summarizeRequestMetrics(entries, "p1")
+  assert.equal(summary.total, 4)
+  assert.equal(summary.successRate, 50)
+  assert.equal(summary.failure, 1)
+  assert.equal(summary.canceled, 1)
+  assert.equal(summary.unknown, 1)
+  assert.equal(summary.durationCount, 3)
+  assert.equal(summary.latestMs, null)
+  assert.equal(summary.averageMs, 7000 / 3)
+  assert.equal(summary.p95Ms, 5000)
+  assert.equal(summary.trend[0].durationMs, 5000)
+  assert.equal(summary.categories.find((category) => category.key === "rate-limit").count, 1)
+  assert.equal(summary.categories.find((category) => category.key === "auth").count, 0)
+  assert.equal(logic.summarizeRequestMetrics(entries, "__global__").failure, 2)
+  assert.equal(logic.summarizeRequestMetrics([], "p1").successRate, null)
+  assert.equal(logic.summarizeRequestMetrics([entries[3]], "p1").successRate, null)
+  assert.equal(logic.formatRequestDuration(null), "—")
+  assert.equal(logic.formatRequestDuration(0), "0 ms")
+  assert.equal(logic.formatRequestDuration(1500), "1.5 s")
+})
+
+test("耗时趋势最多二十个样本，P95 使用全量耗时样本的最近秩且缺失不当作零", () => {
+  const logic = loadPageLogic()
+  const entries = Array.from({ length: 30 }, (_, index) => ({
+    timestamp: "2026-11-25T11:10:" + String(59 - index).padStart(2, "0") + "Z", provider: "p1", outcome: "success", durationMs: index * 1000,
+  }))
+  const snapshot = JSON.stringify(entries)
+  const summary = logic.summarizeRequestMetrics(entries, "p1")
+  assert.equal(summary.trend.length, 20)
+  assert.equal(summary.trend.at(-1).durationMs, 0)
+  assert.equal(summary.p95Ms, 28000)
+  assert.equal(summary.averageMs, 14500)
+  assert.equal(summary.successRate, 100)
+  assert.equal(JSON.stringify(entries), snapshot)
+})
+
+test("页面导航默认显示仪表盘，请求表现、配置与日志独立且支持直接链接", () => {
+  const logic = loadPageLogic()
+  assert.equal(logic.resolvePageView(""), "dashboardPanel")
+  assert.equal(logic.resolvePageView("#dashboardPanel"), "dashboardPanel")
+  assert.equal(logic.resolvePageView("#settingsPanel"), "settingsPanel")
+  assert.equal(logic.resolvePageView("#performancePanel"), "performancePanel")
+  assert.equal(logic.resolvePageView("#performanceErrorsView"), "performancePanel")
+  assert.equal(logic.resolvePageView("#formFieldset"), "settingsPanel")
+  assert.equal(logic.resolvePageView("#diagnosticsPanel"), "diagnosticsPanel")
+  assert.equal(logic.resolvePageView("#diagnosticsChart"), "diagnosticsPanel")
+  assert.equal(logic.resolvePageView("#unknown"), "dashboardPanel")
+  const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
+  assert.ok(html.includes('href="#dashboardPanel" aria-current="page"'))
+  assert.match(html, /id="settingsPanel"[^>]*hidden/)
+  assert.match(html, /id="performancePanel"[^>]*hidden/)
+  assert.match(html, /id="diagnosticsPanel"[^>]*hidden/)
+  assert.ok(html.indexOf('id="providerSelect"') < html.indexOf('id="settingsPanel"'), "渠道选择应在四视图共用区域")
+  assert.ok(html.indexOf('id="performancePanel"') < html.indexOf('id="requestPerformancePanel"'), "请求表现图应独立成页")
+  assert.ok(html.indexOf('id="requestPerformancePanel"') < html.indexOf('id="diagnosticsPanel"'), "表现图应与历史日志独立")
+  assert.ok(html.indexOf('id="diagnosticsChartHeading"') > html.indexOf('id="diagnosticsPanel"'), "历史对比应归入日志视图")
+  assert.match(html, /id="performanceErrorsView"[^>]*hidden/)
+  assert.ok(html.includes('id="settingsDirtyMark"'), "跨视图仍应提示未保存配置")
+  assert.ok(html.includes('id="dashboardSuccessRate"'), "仪表盘应显示当前范围成功率摘要")
+  assert.ok(html.includes('id="dashboardLatestDuration"'), "仪表盘应显示最近请求耗时摘要")
+})
+
+test("日志每页最多十条，筛选减少样本时页码收敛，空态不产生多余页面", () => {
+  const logic = loadPageLogic()
+  const rows = Array.from({ length: 25 }, (_, index) => index)
+  const first = logic.getDiagnosticPage(rows, 0)
+  assert.equal(first.entries.length, 10)
+  assert.equal(first.pages, 3)
+  assert.equal(first.entries[0], 0)
+  assert.equal(logic.getDiagnosticPage(rows, 1).entries[0], 10)
+  const last = logic.getDiagnosticPage(rows, 20)
+  assert.equal(last.page, 2)
+  assert.equal(last.entries.length, 5)
+  assert.equal(last.total, 25)
+  assert.equal(logic.getDiagnosticPage(rows.slice(0, 3), 2).page, 0)
+  assert.equal(logic.getDiagnosticPage([], 1).pages, 1)
+  assert.equal(logic.getDiagnosticPage([], 1).entries.length, 0)
+})
+
 test("渠道配置保留下拉选择入口，移除手动输入与添加按钮及其绑定", () => {
   const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
   const app = fs.readFileSync(path.join(rootDir, "page/app.js"), "utf8")
@@ -173,9 +355,20 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
     )
   }
   const bridgeIdx = html.indexOf('<script src="_magpie/bridge.js"></script>')
-  const appIdx = html.indexOf('<script src="app.js"')
+  const appIdx = html.indexOf('<script src="start.js"')
   assert.ok(bridgeIdx >= 0, "page/index.html 必须显式引入 _magpie/bridge.js")
-  assert.ok(appIdx > bridgeIdx, "page/index.html 必须在 app.js 之前引入 _magpie/bridge.js")
+  assert.ok(appIdx > bridgeIdx, "page/index.html 必须在启动脚本之前引入 _magpie/bridge.js")
+  assert.ok(html.indexOf('id="diagnosticsPanel"') > html.indexOf("</fieldset>"), "日志面板不应因配置加载或校验错误被禁用")
+  assert.ok(html.includes('id="diagnosticsOverview"'), "日志面板应有当前范围的最近请求概览")
+  assert.ok(html.includes('id="diagnosticsOverviewTurns"'), "概览应显示折叠前后轮数")
+  assert.ok(html.includes('id="diagnosticsOverviewSteps"'), "概览应显示折叠前后步数")
+  assert.ok(html.includes('id="diagnosticsOverviewFoldDetails"'), "概览应显示整轮与轮内档案块数")
+  assert.ok(html.includes('<meter class="visually-hidden"'), "仪表应保留可访问的原生计量语义")
+  assert.ok(html.includes('id="diagnosticsChart"'), "最近请求应有前后计数对比图")
+  assert.ok(html.includes('id="diagnosticsChartData"'), "图表应提供可展开的数据表替代")
+  for (const id of ["requestPerformancePanel", "requestSuccessRate", "requestErrorBars", "requestLatencyChart", "requestPerformanceData"]) {
+    assert.ok(html.includes('id="' + id + '"'), "请求表现面板应包含 " + id)
+  }
   assert.ok(css.includes("prefers-reduced-motion: no-preference"), "动效应尊重系统减少动态效果设置")
   assert.ok(css.includes("details::details-content"), "高级选项应在支持的浏览器中平滑展开")
   assert.ok(css.includes(".meter-track > span"), "水位预览的刻度变化应有连续反馈")

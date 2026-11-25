@@ -3,9 +3,12 @@
   "version": "0.1.0",
   "description": "Magpie 无损分代会话折叠中间件：面向 Codex Responses / Anthropic / Chat，绕过渠道轮次与执行步骤上限并兼容客户端手动/自动压缩",
   "type": "module",
+  "main": "./page-service.js",
   "license": "MIT",
   "files": [
     "session-rollover.middleware.js",
+    "page-service.js",
+    "server",
     "lib",
     "options.example.json",
     "README.md",
@@ -27,7 +30,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check session-rollover.middleware.js && node --check lib/hash.js && node --check lib/config.js && node --check lib/compaction.js && node --check lib/planner.js && node --check lib/archive.js && node --check lib/responses.js && node --check lib/anthropic.js && node --check lib/chat.js && node --check lib/engine.js && node --check page/app.js",
+    "check": "node --check session-rollover.middleware.js && node --check lib/hash.js && node --check lib/config.js && node --check lib/compaction.js && node --check lib/planner.js && node --check lib/archive.js && node --check lib/responses.js && node --check lib/anthropic.js && node --check lib/chat.js && node --check lib/engine.js && node --check page/app.js && node --check page/start.js && node --check page-service.js && node --check server/page-service.js && node --check server/diagnostics.js && node --check server/request-metrics.js",
     "test:moejs": "cd test/moejs && go test -count=1 -v ./..."
   },
   "magpie": {
@@ -94,7 +97,8 @@
         "zh-TW": "會話折疊"
       },
       "file": "page/index.html",
-      "icon": "page/icon.svg"
+      "icon": "page/icon.svg",
+      "service": { "port": 3491 }
     },
     "permissions": [
       "providers:list"

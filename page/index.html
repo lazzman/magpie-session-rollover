@@ -23,11 +23,17 @@
 
       <div class="banner" id="statusBanner" hidden></div>
 
-      <fieldset id="formFieldset" disabled>
+      <nav class="page-nav" aria-label="会话折叠主页面">
+        <a href="#dashboardPanel" aria-current="page">仪表盘</a>
+        <a href="#performancePanel">表现</a>
+        <a href="#settingsPanel">配置<span class="settings-dirty-mark" id="settingsDirtyMark" hidden>未保存</span></a>
+        <a href="#diagnosticsPanel">日志</a>
+      </nav>
+      <main class="page-views" id="pageViews">
         <!-- 1. 作用范围（全局 vs 指定渠道） -->
-        <section class="card-section">
+        <section class="scope-panel" id="sharedScopePanel">
           <div class="section-head">
-            <h2>作用范围（按渠道生效）</h2>
+            <h2>作用渠道</h2>
             <span class="section-meta" id="scopeMeta">当前编辑：全局默认策略</span>
           </div>
           <div class="scope-bar">
@@ -41,12 +47,16 @@
             </div>
             <button type="button" class="btn btn-danger" id="removeProviderBtn" hidden>移除此渠道覆盖</button>
           </div>
-          <p class="hint" id="providerHint">从上方选择渠道，开启「启用会话折叠」并保存即可单独配置；建议全局保持关闭。路由组与备用渠道会按实际命中的渠道独立生效。</p>
-          <div class="provider-chips" id="configuredChips"></div>
+          <p class="hint" id="providerHint" data-settings-only>从上方选择渠道，开启「启用会话折叠」并保存即可单独配置；建议全局保持关闭。路由组与备用渠道会按实际命中的渠道独立生效。</p>
+          <div class="provider-chips" id="configuredChips" data-settings-only></div>
         </section>
 
+
+      <section class="view-panel settings-panel" id="settingsPanel" aria-labelledby="settingsHeading" hidden>
+        <h2 class="visually-hidden" id="settingsHeading">插件配置</h2>
+      <fieldset id="formFieldset" disabled>
         <!-- 2. 总开关与协议范围 -->
-        <section class="card-section">
+        <section class="card-section config-section">
           <div class="section-head">
             <h2>启用与适用协议</h2>
             <span class="section-meta" id="overrideBadge"></span>
@@ -67,6 +77,7 @@
               </div>
             </label>
           </div>
+          <p class="hint"><a class="diagnostics-link" href="#diagnosticsPanel">查看诊断日志</a> · 切换到「日志」查看历史记录。</p>
           <div class="protocol-row" role="group" aria-label="启用协议">
             <label class="protocol-pill"><input type="checkbox" id="protoResponses" value="responses"><span>Codex Responses</span></label>
             <label class="protocol-pill"><input type="checkbox" id="protoAnthropic" value="anthropic"><span>Anthropic Messages</span></label>
@@ -75,13 +86,14 @@
         </section>
 
         <!-- 3. 渠道上限与折叠设置 -->
-        <section class="card-section">
+        <section class="card-section config-section">
           <div class="section-head">
             <h2>渠道上限与折叠设置</h2>
             <span class="section-meta">选一个预设或填 2 个上限数字即可，其余自动算好</span>
           </div>
 
           <!-- 概念速览：大白话 + 实例一眼分清「一轮」与「一步」 -->
+          <details class="concept-help compact-details"><summary>一轮、一步怎么算？</summary>
           <div class="concept-guide">
             <div class="concept-grid">
               <div class="concept-item">
@@ -117,6 +129,7 @@
               </div>
             </div>
           </div>
+          </details>
 
           <div class="preset-bar">
             <button type="button" class="preset-btn" data-preset="standard20">常见限制：20 轮 / 100 步（推荐）</button>
@@ -257,7 +270,7 @@
         </section>
 
         <!-- 4. 历史档案中的图片与文件处理 -->
-        <section class="card-section">
+        <section class="card-section config-section">
           <div class="section-head">
             <h2>历史档案中的图片与文件</h2>
             <span class="section-meta">仅影响已折叠的旧历史 · 最近几轮始终保留原图</span>
@@ -288,7 +301,7 @@
         </section>
 
         <!-- 5. 压缩联动与新会话切换 -->
-        <section class="card-section">
+        <section class="card-section config-section">
           <div class="section-head">
             <h2>配合客户端压缩（/compact）与新会话切换</h2>
             <span class="section-meta">避免上游残留旧会话计数</span>
@@ -326,7 +339,7 @@
         </section>
 
         <!-- 6. 高级协议与压缩细项 -->
-        <section class="card-section">
+        <section class="card-section config-section">
           <details class="fold-panel">
             <summary>高级选项：会话标识细节、压缩检测、协议清洗与模型过滤</summary>
             <div class="fold-body">
@@ -469,17 +482,186 @@
           </details>
         </section>
       </fieldset>
+      </section>
+
+      <section class="view-panel dashboard-panel" id="dashboardPanel" aria-labelledby="dashboardHeading">
+        <div class="section-head">
+          <h2 id="dashboardHeading">仪表盘</h2>
+          <button type="button" class="btn" id="refreshDiagnosticsButton">刷新数据</button>
+        </div>
+        <p class="hint">展示所选范围最近一次请求的折叠状态和最近已完成请求表现。</p>
+        <div class="diagnostics-overview" id="diagnosticsOverview" data-state="empty">
+          <div class="diagnostics-overview-head">
+            <h3 id="diagnosticsOverviewHeading">最近一次请求概览</h3>
+            <span class="diagnostic-event" id="diagnosticsOverviewFold">等待记录</span>
+          </div>
+          <p class="diagnostics-overview-meta" id="diagnosticsOverviewMeta">等待诊断记录</p>
+          <div class="request-chart-legend"><span class="request-legend-before">折叠前</span><span class="request-legend-after">折叠后</span><span class="request-legend-trigger">触发水位</span></div>
+          <div class="request-gauges">
+            <section class="request-gauge" id="diagnosticsTurnsGauge">
+              <h4 id="diagnosticsTurnsHeading">对话轮数</h4>
+              <div class="request-gauge-body">
+                <div class="request-dial">
+                  <svg viewBox="0 0 144 144" aria-hidden="true" focusable="false">
+                    <circle class="request-dial-track" cx="72" cy="72" r="58"/>
+                    <circle class="request-dial-before" id="diagnosticsTurnsArcBefore" cx="72" cy="72" r="58" pathLength="100" stroke-dasharray="0 100"/>
+                    <circle class="request-dial-after" id="diagnosticsTurnsArcAfter" cx="72" cy="72" r="58" pathLength="100" stroke-dasharray="0 100"/>
+                    <line class="request-dial-trigger" id="diagnosticsTurnsTrigger" x1="123" y1="72" x2="138" y2="72" visibility="hidden"/>
+                  </svg>
+                  <div class="request-dial-value" aria-hidden="true"><strong id="diagnosticsTurnsPercent">—</strong><span id="diagnosticsTurnsCaption">等待计数</span></div>
+                  <meter class="visually-hidden" id="diagnosticsTurnsMeter" min="0" max="100" value="0" aria-labelledby="diagnosticsTurnsHeading" hidden></meter>
+                </div>
+                <dl class="request-gauge-values">
+                  <div><dt>折叠前</dt><dd id="diagnosticsTurnsBefore">—</dd></div>
+                  <div class="request-gauge-final"><dt>折叠后</dt><dd id="diagnosticsTurnsAfter">—</dd></div>
+                </dl>
+              </div>
+              <p class="request-gauge-change" id="diagnosticsOverviewTurns">—</p>
+              <p class="request-gauge-limit" id="diagnosticsTurnsLimit">等待最近请求的计数与上限</p>
+            </section>
+            <section class="request-gauge" id="diagnosticsStepsGauge">
+              <h4 id="diagnosticsStepsHeading">执行步数</h4>
+              <div class="request-gauge-body">
+                <div class="request-dial">
+                  <svg viewBox="0 0 144 144" aria-hidden="true" focusable="false">
+                    <circle class="request-dial-track" cx="72" cy="72" r="58"/>
+                    <circle class="request-dial-before" id="diagnosticsStepsArcBefore" cx="72" cy="72" r="58" pathLength="100" stroke-dasharray="0 100"/>
+                    <circle class="request-dial-after" id="diagnosticsStepsArcAfter" cx="72" cy="72" r="58" pathLength="100" stroke-dasharray="0 100"/>
+                    <line class="request-dial-trigger" id="diagnosticsStepsTrigger" x1="123" y1="72" x2="138" y2="72" visibility="hidden"/>
+                  </svg>
+                  <div class="request-dial-value" aria-hidden="true"><strong id="diagnosticsStepsPercent">—</strong><span id="diagnosticsStepsCaption">等待计数</span></div>
+                  <meter class="visually-hidden" id="diagnosticsStepsMeter" min="0" max="100" value="0" aria-labelledby="diagnosticsStepsHeading" hidden></meter>
+                </div>
+                <dl class="request-gauge-values">
+                  <div><dt>折叠前</dt><dd id="diagnosticsStepsBefore">—</dd></div>
+                  <div class="request-gauge-final"><dt>折叠后</dt><dd id="diagnosticsStepsAfter">—</dd></div>
+                </dl>
+              </div>
+              <p class="request-gauge-change" id="diagnosticsOverviewSteps">—</p>
+              <p class="request-gauge-limit" id="diagnosticsStepsLimit">等待最近请求的计数与上限</p>
+            </section>
+          </div>
+          <details class="compact-details">
+            <summary>折叠详情与统计口径</summary>
+          <dl class="request-fold-summary">
+            <div><dt>档案构成</dt><dd id="diagnosticsOverviewFoldDetails">整轮档案块 — · 轮内步骤档案块 —</dd></div>
+            <div><dt>会话标识</dt><dd id="diagnosticsOverviewSession">—</dd></div>
+            <div><dt>当前代际</dt><dd id="diagnosticsOverviewGeneration">—</dd></div>
+          </dl>
+          <p class="diagnostics-overview-note" id="diagnosticsOverviewNote">计数仅代表最近一次经过插件的请求体；客户端此前压缩或未随请求发送的历史不计入。</p>
+          </details>
+        </div>
+        <dl class="dashboard-quick-stats" aria-label="最近请求表现">
+          <div><dt>成功率</dt><dd id="dashboardSuccessRate">—</dd></div>
+          <div><dt>最近耗时</dt><dd id="dashboardLatestDuration">—</dd></div>
+          <div><dt>统计请求</dt><dd id="dashboardSampleCount">—</dd></div>
+        </dl>
+        <p><a class="btn" href="#performancePanel">查看请求表现</a></p>
+      </section>
+
+      <section class="view-panel performance-panel" id="performancePanel" aria-labelledby="performanceHeading" hidden>
+        <div class="section-head">
+          <h2 id="performanceHeading">请求表现</h2>
+          <span class="section-meta" id="performancePanelScope">全部渠道</span>
+          <button type="button" class="btn" id="refreshPerformanceButton">刷新数据</button>
+        </div>
+        <p class="hint">最近已结束请求的成功率、耗时和错误类别；可用上方「作用渠道」切换范围。</p>
+        <div class="request-performance" id="requestPerformancePanel">
+          <p class="hint" id="requestPerformanceStatus">等待已完成请求记录…</p>
+          <div class="request-performance-grid">
+            <section class="request-success">
+              <h3 id="requestSuccessHeading">请求成功率</h3>
+              <div class="request-success-body">
+                <div class="request-dial">
+                  <svg viewBox="0 0 144 144" aria-hidden="true" focusable="false">
+                    <circle class="request-dial-track" cx="72" cy="72" r="58"/>
+                    <circle class="request-success-arc" id="requestSuccessArc" cx="72" cy="72" r="58" pathLength="100" stroke-dasharray="0 100"/>
+                  </svg>
+                  <div class="request-dial-value" aria-hidden="true"><strong id="requestSuccessRate">—</strong><span>已知结果请求</span></div>
+                  <meter class="visually-hidden" id="requestSuccessMeter" min="0" max="100" value="0" aria-labelledby="requestSuccessHeading" hidden></meter>
+                </div>
+                <dl class="request-outcome-counts"><div><dt>成功</dt><dd id="requestSuccessCount">—</dd></div><div><dt>失败</dt><dd id="requestFailureCount">—</dd></div></dl>
+              </div>
+              <p class="hint" id="requestSuccessNote">成功 ÷（成功 + 失败）；取消和未知结果不计入。</p>
+            </section>
+            <div class="request-duration-overview">
+              <h4>请求耗时</h4>
+            <dl class="request-duration-stats"><div><dt>最近一次</dt><dd id="requestLatestDuration">—</dd></div><div><dt>平均耗时</dt><dd id="requestAverageDuration">—</dd></div><div><dt>P95 耗时</dt><dd id="requestP95Duration">—</dd></div></dl>
+              <p class="hint">完整请求总耗时，非首字延迟。</p>
+            </div>
+          </div>
+          <div class="performance-chart-nav" role="group" aria-label="请求表现图表">
+            <button type="button" id="showLatencyChart" aria-pressed="true" aria-controls="performanceLatencyView">耗时趋势</button>
+            <button type="button" id="showErrorsChart" aria-pressed="false" aria-controls="performanceErrorsView">错误分布</button>
+          </div>
+          <figure class="request-latency" id="performanceLatencyView">
+            <figcaption><h3 id="requestLatencyHeading">请求耗时趋势</h3><p class="hint" id="requestLatencyNote">最近 20 次有耗时记录的请求，总耗时而非首字延迟。</p></figcaption>
+            <div class="request-chart-legend"><span class="request-legend-after">请求总耗时</span><span class="request-legend-error">失败</span><span class="request-legend-before">取消</span></div>
+            <div class="request-chart-plot">
+              <div class="request-chart-scale" id="requestLatencyScale" aria-hidden="true" hidden><span id="requestLatencyMax">—</span><span id="requestLatencyMid">—</span><span>0 s</span></div>
+              <svg class="request-chart" id="requestLatencyChart" viewBox="0 0 640 176" preserveAspectRatio="none" role="img" aria-labelledby="requestLatencyHeading" aria-describedby="requestLatencyDescription"><desc id="requestLatencyDescription">暂无耗时数据</desc></svg>
+              <p class="request-chart-empty" id="requestLatencyEmpty">暂无耗时记录；正在进行的请求结束后刷新。</p>
+            </div>
+            <div class="request-chart-times" aria-hidden="true"><span id="requestLatencyStart">较早</span><span id="requestLatencyEnd">最新</span></div>
+          </figure>
+            <figure class="request-errors" id="performanceErrorsView" hidden>
+              <figcaption><h3>错误分布</h3><p class="hint" id="requestErrorsNote">按失败请求的类别统计</p></figcaption>
+              <ol class="request-error-bars" id="requestErrorBars" aria-label="失败请求的错误分类" role="list"></ol>
+              <p class="hint" id="requestErrorsEmpty">暂无失败记录。</p>
+            </figure>
+          <details class="request-chart-data"><summary>查看请求表现数据</summary><div id="requestPerformanceData"></div></details>
+          <details class="compact-details"><summary>数据来源与计算方式</summary><p class="hint">来源：Magpie 已完成请求记录，最多最近 500 条；不要求开启折叠诊断日志，也不代表当前对话。成功率按最终记录统计，不反映已恢复的重试；耗时为完整请求总耗时。日志筛选不影响此处统计。</p></details>
+        </div>
+      </section>
+
+      <section class="view-panel diagnostics card-section" id="diagnosticsPanel" aria-labelledby="diagnosticsHeading" hidden>
+        <div class="section-head">
+          <h2 id="diagnosticsHeading">日志与历史</h2>
+          <button type="button" class="btn" id="refreshLogsButton">刷新日志</button>
+        </div>
+        <p class="hint">最多显示最近 200 条本插件折叠诊断记录。开启目标渠道的「输出诊断日志」并发起请求后，来这里查看折叠历史与明细。</p>
+        <figure class="request-history">
+          <figcaption class="request-history-head">
+            <div><h3 id="diagnosticsChartHeading">最近请求的折叠效果</h3><p id="diagnosticsChartNote">按时间排列，最多 12 次请求，不是同一会话的累计值。</p></div>
+            <div class="request-chart-switch" role="group" aria-label="图表计数类型">
+              <button type="button" id="diagnosticsChartTurns" aria-pressed="false" aria-controls="diagnosticsChart">轮数</button>
+              <button type="button" id="diagnosticsChartSteps" aria-pressed="true" aria-controls="diagnosticsChart">步数</button>
+            </div>
+          </figcaption>
+          <div class="request-chart-legend"><span class="request-legend-before">折叠前</span><span class="request-legend-after">折叠后</span></div>
+          <div class="request-chart-plot">
+            <div class="request-chart-scale" id="diagnosticsChartScale" aria-hidden="true" hidden><span id="diagnosticsChartMax">—</span><span id="diagnosticsChartMid">—</span><span>0</span></div>
+            <svg class="request-chart" id="diagnosticsChart" viewBox="0 0 640 176" preserveAspectRatio="none" role="img" aria-labelledby="diagnosticsChartHeading" aria-describedby="diagnosticsChartDescription"><desc id="diagnosticsChartDescription">暂无诊断数据</desc></svg>
+            <p class="request-chart-empty" id="diagnosticsChartEmpty">发起请求后，这里会显示折叠前后的计数对比。</p>
+          </div>
+          <div class="request-chart-times" aria-hidden="true"><span id="diagnosticsChartStart">较早</span><span id="diagnosticsChartEnd">最新</span></div>
+          <details class="request-chart-data"><summary>查看图表数据</summary><div id="diagnosticsChartData"></div></details>
+        </figure>
+        <div class="diagnostics-filters">
+          <label class="check-card"><input type="checkbox" id="diagnosticsScopeOnly"><span>仅看当前渠道</span></label>
+          <label class="check-card"><input type="checkbox" id="diagnosticsEventsOnly"><span>仅看折叠、切换或异常</span></label>
+        </div>
+        <p class="hint" id="diagnosticsStatus" role="status" aria-live="polite">正在连接诊断记录服务…</p>
+        <ol class="diagnostics-list" id="diagnosticsList" aria-label="最近诊断记录"></ol>
+        <nav class="logs-pagination" id="logsPagination" aria-label="日志分页" hidden>
+          <button type="button" class="btn" id="previousLogsPage">上一页</button>
+          <span id="logsPageLabel" role="status">第 1 页</span>
+          <button type="button" class="btn" id="nextLogsPage">下一页</button>
+        </nav>
+      </section>
+      </main>
     </div>
 
-    <footer class="page-footer">
+    <footer class="page-footer" id="pageFooter" hidden>
       <span class="footer-status" id="footerStatus">正在连接 Magpie…</span>
       <div class="footer-actions">
+        <a class="btn" id="editSettingsLink" href="#settingsPanel" hidden>继续编辑</a>
         <button type="button" class="btn" id="resetScopeButton" disabled>重置当前范围</button>
         <button type="button" class="btn btn-primary" id="saveBottomButton" disabled>保存配置</button>
       </div>
     </footer>
   </div>
 
-  <script src="app.js" defer></script>
+  <script src="start.js" defer></script>
 </body>
 </html>
