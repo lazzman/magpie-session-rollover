@@ -128,9 +128,22 @@ test("page/app.js 默认值、自动推算水位、预设与后端配置校验�
   assert.deepEqual(Array.from(logic.parseListInput("codex, claude-code\nopencode")), ["codex", "claude-code", "opencode"])
 })
 
+test("页面所有下拉框复用统一容器和箭头，保留原生选择控件", () => {
+  const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
+  const css = fs.readFileSync(path.join(rootDir, "page/style.css"), "utf8")
+  const selects = Array.from(html.matchAll(/<select\b[^>]*id="([^"]+)"/g), (match) => match[1])
+  const wrappedSelects = Array.from(html.matchAll(
+    /<div class="select-wrap">\s*<select\b[^>]*id="([^"]+)"[^>]*>[\s\S]*?<\/select>\s*<svg class="chevron"[^>]*aria-hidden="true"[^>]*>/g,
+  ), (match) => match[1])
+  assert.deepEqual(selects, ["providerSelect", "wmStepCountMode", "anthTurnMode"])
+  assert.deepEqual(wrappedSelects, selects, "所有下拉框应使用相同的装饰箭头而非系统默认外观")
+  assert.match(css, /\.scope-bar > \.select-wrap\s*\{\s*flex: 1 1 260px;/, "渠道栏的横向伸展不应影响纵向表单字段的高度")
+})
+
 test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引用的全部 DOM 元素 ID", () => {
   const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
   const app = fs.readFileSync(path.join(rootDir, "page/app.js"), "utf8")
+  const css = fs.readFileSync(path.join(rootDir, "page/style.css"), "utf8")
   const referencedIds = new Set()
   for (const match of app.matchAll(/\$\("([A-Za-z0-9_-]+)"\)/g)) {
     referencedIds.add(match[1])
@@ -151,4 +164,8 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   const appIdx = html.indexOf('<script src="app.js"')
   assert.ok(bridgeIdx >= 0, "page/index.html 必须显式引入 _magpie/bridge.js")
   assert.ok(appIdx > bridgeIdx, "page/index.html 必须在 app.js 之前引入 _magpie/bridge.js")
+  assert.ok(css.includes("prefers-reduced-motion: no-preference"), "动效应尊重系统减少动态效果设置")
+  assert.ok(css.includes("details::details-content"), "高级选项应在支持的浏览器中平滑展开")
+  assert.ok(css.includes(".meter-track > span"), "水位预览的刻度变化应有连续反馈")
+  assert.ok(app.includes('setAttribute("aria-busy", "true")'), "保存状态应传达给辅助技术")
 })

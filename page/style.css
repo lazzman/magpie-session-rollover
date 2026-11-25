@@ -160,8 +160,11 @@ fieldset {
 
 .select-wrap {
   position: relative;
-  flex: 1 1 260px;
   min-width: 0;
+}
+
+.scope-bar > .select-wrap {
+  flex: 1 1 260px;
 }
 
 .select-wrap select {
@@ -867,4 +870,120 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.btn,
+.chip,
+.preset-btn,
+.check-card,
+.protocol-pill,
+.radio-item,
+input,
+select,
+textarea,
+.fold-panel summary {
+  transition:
+    color 150ms ease-out,
+    background-color 150ms ease-out,
+    border-color 150ms ease-out,
+    box-shadow 150ms ease-out,
+    filter 120ms ease-out;
+}
+
+.btn:active:not(:disabled),
+.chip:active,
+.preset-btn:active {
+  filter: brightness(0.94);
+}
+
+.meter-track > span {
+  transform-origin: left center;
+}
+
+.fold-panel summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  list-style: none;
+}
+
+.fold-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+.fold-panel summary::before {
+  content: "";
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.fold-panel[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.btn[aria-busy="true"]::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+
+@supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+  .fold-panel {
+    interpolate-size: allow-keywords;
+  }
+
+  .fold-panel::details-content {
+    block-size: 0;
+    overflow: clip;
+    contain: layout;
+  }
+
+  .fold-panel[open]::details-content {
+    block-size: auto;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meter-track > span {
+    transition: width 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .fold-panel summary::before {
+    transition: transform 180ms ease-out;
+  }
+
+  .fold-panel::details-content {
+    transition: block-size 260ms cubic-bezier(0.16, 1, 0.3, 1), content-visibility 260ms;
+    transition-behavior: allow-discrete;
+  }
+
+  .banner:not([hidden]) {
+    animation: banner-appear 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .btn[aria-busy="true"]::before {
+    animation: save-spinner 850ms linear infinite;
+  }
+}
+
+@keyframes banner-appear {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes save-spinner {
+  to {
+    transform: rotate(1turn);
+  }
 }

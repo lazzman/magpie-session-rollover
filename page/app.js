@@ -651,6 +651,14 @@
     }
   }
 
+  function setSaveButtonsBusy(isBusy) {
+    [$("saveTopButton"), $("saveBottomButton")].forEach(function (button) {
+      button.textContent = isBusy ? "正在保存…" : "保存配置"
+      if (isBusy) button.setAttribute("aria-busy", "true")
+      else button.removeAttribute("aria-busy")
+    })
+  }
+
   function commitFormToDoc() {
     state.notice = null
     var nextPolicy = readFormPolicy()
@@ -837,6 +845,7 @@
     }
     state.saving = true
     state.notice = null
+    setSaveButtonsBusy(true)
     $("saveTopButton").disabled = true
     $("saveBottomButton").disabled = true
     setFooterStatus("正在保存至 Magpie…")
@@ -853,6 +862,7 @@
       updateDerivedUi()
     } finally {
       state.saving = false
+      setSaveButtonsBusy(false)
     }
   }
 
