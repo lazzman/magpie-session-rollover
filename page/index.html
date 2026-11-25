@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会话折叠 · Session Rollover</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <div class="page-body" id="pageBody">
+      <header class="page-header">
+        <div class="header-copy">
+          <h1>会话自动续接（历史折叠）</h1>
+          <p class="subtitle">突破渠道的对话轮数和 AI 连续执行次数上限 · 平时原样发送，快到上限时自动打包旧历史 · 不改动客户端聊天记录</p>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn" id="reloadButton">重新加载</button>
+          <button type="button" class="btn btn-primary" id="saveTopButton" disabled>保存配置</button>
+        </div>
+      </header>
+
+      <div class="banner" id="statusBanner" hidden></div>
+
+      <fieldset id="formFieldset" disabled>
+        <!-- 1. 作用范围（全局 vs 指定渠道） -->
+        <section class="card-section">
+          <div class="section-head">
+            <h2>作用范围（按渠道生效）</h2>
+            <span class="section-meta" id="scopeMeta">当前编辑：全局默认策略</span>
+          </div>
+          <div class="scope-bar">
+            <div class="select-wrap">
+              <select id="providerSelect" aria-label="选择配置作用范围">
+                <option value="__global__">全局默认（所有未单独配置的渠道）</option>
+              </select>
+              <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <button type="button" class="btn btn-danger" id="removeProviderBtn" hidden>移除此渠道覆盖</button>
+          </div>
+          <div class="manual-provider-row">
+            <input type="text" id="customProviderInput" placeholder="手动添加渠道 ID（例如 xingchiapi 或 new-provider-10）">
+            <button type="button" class="btn" id="addProviderBtn">添加渠道策略</button>
+          </div>
+          <p class="hint" id="providerHint">建议全局保持关闭，只给会提示「已满 XX 轮对话 / 模型已回复 XX 轮」的渠道单独开启；路由组与备用渠道会按实际命中的渠道独立生效。</p>
+          <div class="provider-chips" id="configuredChips"></div>
+        </section>
+
+        <!-- 2. 总开关与协议范围 -->
+        <section class="card-section">
+          <div class="section-head">
+            <h2>启用与适用协议</h2>
+            <span class="section-meta" id="overrideBadge"></span>
+          </div>
+          <div class="toggle-grid">
+            <label class="check-card">
+              <input type="checkbox" id="optEnabled">
+              <div class="check-copy">
+                <strong>启用会话折叠</strong>
+                <span>未接近上限时原样发送；快到上限时会折叠旧文字与工具记录。历史图片/文件如何处理可在下方单独设置。</span>
+              </div>
+            </label>
+            <label class="check-card">
+              <input type="checkbox" id="optLog">
+              <div class="check-copy">
+                <strong>输出诊断日志</strong>
+                <span>在 Magpie 网关日志中记录每次请求是否折叠、折叠前后轮数/步数与会话切换状态。</span>
+              </div>
+            </label>
+          </div>
+          <div class="protocol-row" role="group" aria-label="启用协议">
+            <label class="protocol-pill"><input type="checkbox" id="protoResponses" value="responses"><span>Codex Responses</span></label>
+            <label class="protocol-pill"><input type="checkbox" id="protoAnthropic" value="anthropic"><span>Anthropic Messages</span></label>
+            <label class="protocol-pill"><input type="checkbox" id="protoChat" value="chat"><span>OpenAI Chat</span></label>
+          </div>
+        </section>
+
+        <!-- 3. 渠道上限与折叠设置 -->
+        <section class="card-section">
+          <div class="section-head">
+            <h2>渠道上限与折叠设置</h2>
+            <span class="section-meta">选一个预设或填 2 个上限数字即可，其余自动算好</span>
+          </div>
+
+          <!-- 概念速览：大白话 + 实例一眼分清「一轮」与「一步」 -->
+          <div class="concept-guide">
+            <div class="concept-grid">
+              <div class="concept-item">
+                <div class="concept-head">
+                  <span class="concept-badge">1 轮</span>
+                  <span class="concept-eq">你发 1 条消息</span>
+                </div>
+                <p class="concept-desc">你在客户端每发送 1 次提问或指令，就增加 1 轮。</p>
+                <p class="concept-err">常见报错：<code>当前会话已满 20 轮对话</code></p>
+              </div>
+              <div class="concept-item">
+                <div class="concept-head">
+                  <span class="concept-badge">1 步</span>
+                  <span class="concept-eq">AI 干 1 次活（调工具或回复）</span>
+                </div>
+                <p class="concept-desc">AI 每读一次文件、改一次代码、跑一次命令或输出文字回复算 1 步（单次并行调多个工具合算 1 步）。</p>
+                <p class="concept-err">常见报错：<code>模型已回复 105 轮</code>（部分渠道把步数也叫“模型回复轮”）</p>
+              </div>
+            </div>
+            <div class="concept-example">
+              <span class="example-tag">举例</span>
+              <div class="example-flow">
+                <span class="flow-chip flow-chip-user">你发 1 句需求</span>
+                <span class="flow-arrow" aria-hidden="true">→</span>
+                <span class="flow-chip flow-chip-ai">① 读文件</span>
+                <span class="flow-arrow" aria-hidden="true">→</span>
+                <span class="flow-chip flow-chip-ai">② 改代码</span>
+                <span class="flow-arrow" aria-hidden="true">→</span>
+                <span class="flow-chip flow-chip-ai">③ 跑测试</span>
+                <span class="flow-arrow" aria-hidden="true">→</span>
+                <span class="flow-chip flow-chip-ai">④ 总结回复</span>
+                <span class="flow-result">= <strong>1 轮对话</strong> · <strong>4 步执行</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="preset-bar">
+            <button type="button" class="preset-btn" data-preset="standard20">常见限制：20 轮 / 100 步（推荐）</button>
+            <button type="button" class="preset-btn" data-preset="strict10">严格限制：10 轮 / 50 步</button>
+            <button type="button" class="preset-btn" data-preset="relaxed30">宽松限制：30 轮 / 150 步</button>
+          </div>
+
+          <div class="limit-grid">
+            <div class="limit-card">
+              <label for="wmMaxTurns">渠道最多允许你发几轮消息</label>
+              <div class="input-with-unit">
+                <input type="number" id="wmMaxTurns" min="2" max="1000" step="1">
+                <span class="input-unit">轮</span>
+              </div>
+              <p class="field-help">例如报错「已满 20 轮对话」就填 20；修改后自动推算安全折叠时机。</p>
+            </div>
+            <div class="limit-card">
+              <label for="wmMaxSteps">渠道最多允许 AI 执行几步</label>
+              <div class="input-with-unit">
+                <input type="number" id="wmMaxSteps" min="2" max="10000" step="1">
+                <span class="input-unit">步</span>
+              </div>
+              <p class="field-help">例如报错「模型已回复 105 轮」建议填 100（预留少量安全余量更稳）。</p>
+            </div>
+          </div>
+
+          <div class="preview-card" id="watermarkPreview">
+            <div class="preview-title">当前策略效果预览</div>
+            <div class="meter-row">
+              <div class="meter-label">
+                <span>你发的消息（轮次）</span>
+                <span id="turnMeterText"></span>
+              </div>
+              <div class="meter-track">
+                <span class="seg-chunk" id="turnBarChunk"></span>
+                <span class="seg-keep" id="turnBarKeep"></span>
+                <span class="seg-buffer" id="turnBarBuffer"></span>
+              </div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label">
+                <span>AI 的执行与回复（步数）</span>
+                <span id="stepMeterText"></span>
+              </div>
+              <div class="meter-track">
+                <span class="seg-chunk" id="stepBarChunk"></span>
+                <span class="seg-keep" id="stepBarKeep"></span>
+                <span class="seg-buffer" id="stepBarBuffer"></span>
+              </div>
+            </div>
+            <div class="meter-legend">
+              <span class="legend-item"><span class="legend-swatch seg-chunk"></span>自动打包的旧历史</span>
+              <span class="legend-item"><span class="legend-swatch seg-keep"></span>原样保留的最新对话</span>
+              <span class="legend-item"><span class="legend-swatch seg-buffer"></span>防撞上限缓冲空间</span>
+            </div>
+            <div class="preview-summary-list" id="previewSummary">
+              <p class="preview-summary-line" id="previewTurnSummary"></p>
+              <p class="preview-summary-line" id="previewStepSummary"></p>
+            </div>
+          </div>
+
+          <!-- 折叠高级微调参数：95% 用户无需展开 -->
+          <details class="fold-panel wm-advanced" id="wmAdvancedPanel">
+            <summary class="summary-row"><span class="summary-title">高级微调：自定义何时开始打包、保留几条与步数算法（默认已自动配好）</span><span class="advanced-badge" id="wmCustomBadge" hidden>已自定义</span></summary>
+            <div class="fold-body">
+              <div class="advanced-bar">
+                <p>修改上方两个上限数字时会自动推荐合适数值；有精细需求时可在此单独调整。</p>
+                <button type="button" class="btn btn-sm" id="autoDeriveWmBtn">按上方上限恢复推荐值</button>
+              </div>
+
+              <div class="sub-group-title">轮次折叠细节</div>
+              <div class="wm-sub-grid">
+                <div class="field">
+                  <label for="wmTriggerTurns">第几轮开始打包</label>
+                  <input type="number" id="wmTriggerTurns" min="2" max="1000" step="1">
+                  <p class="field-help">达到该轮时自动折叠，默认约上限的 90%（triggerTurns）</p>
+                </div>
+                <div class="field">
+                  <label for="wmChunkTurns">每次打包最早几轮</label>
+                  <input type="number" id="wmChunkTurns" min="1" max="1000" step="1">
+                  <p class="field-help">将最早的若干轮打包进 1 条历史档案（chunkTurns）</p>
+                </div>
+                <div class="field">
+                  <label for="wmKeepRecentTurns">末尾保留最近几轮</label>
+                  <input type="number" id="wmKeepRecentTurns" min="1" max="100" step="1">
+                  <p class="field-help">最近几轮保持原样不打包（keepRecentTurns）</p>
+                </div>
+              </div>
+
+              <div class="sub-group-title">步数折叠细节</div>
+              <div class="wm-sub-grid">
+                <div class="field">
+                  <label for="wmTriggerSteps">第几步开始打包</label>
+                  <input type="number" id="wmTriggerSteps" min="2" max="10000" step="1">
+                  <p class="field-help">累计达到此步数时自动折叠（triggerSteps）</p>
+                </div>
+                <div class="field">
+                  <label for="wmChunkSteps">每次打包最早几步</label>
+                  <input type="number" id="wmChunkSteps" min="1" max="10000" step="1">
+                  <p class="field-help">把较早的操作记录无损打包进只读档案（chunkSteps）</p>
+                </div>
+                <div class="field">
+                  <label for="wmKeepRecentSteps">末尾保留最近几步</label>
+                  <input type="number" id="wmKeepRecentSteps" min="0" max="1000" step="1">
+                  <p class="field-help">保留最新几步工具结果供 AI 接着操作（keepRecentSteps）</p>
+                </div>
+              </div>
+
+              <div class="sub-group-title">步数算法与档案容量</div>
+              <div class="field" style="margin-bottom: 12px;">
+                <label for="wmStepCountMode">步数怎么算</label>
+                <select id="wmStepCountMode">
+                  <option value="model-turns">按 AI 回复次数算（推荐 · 对齐大多数渠道的 20 轮 / 100 步上限）</option>
+                  <option value="tool-calls">按单个工具调用条数算（仅极少数逐条统计 tool_call 的渠道需要）</option>
+                </select>
+                <p class="field-help" id="stepModeHint">AI 一次回复里并行调多个工具只算 1 步，文字回复和归档确认也各算 1 步，与上游实际拦截口径一致。</p>
+              </div>
+
+              <div class="wm-sub-grid two-col">
+                <div class="field">
+                  <label for="wmMaxArchiveChunks">历史档案最多保留几个</label>
+                  <input type="number" id="wmMaxArchiveChunks" min="1" max="32" step="1">
+                  <p class="field-help">超长对话超过此数量时，自动把旧档案合并（maxArchiveChunks）</p>
+                </div>
+                <div class="field">
+                  <label for="wmMaxArchiveKB">单个档案体积上限（KB）</label>
+                  <input type="number" id="wmMaxArchiveKB" min="0" max="4096" step="16">
+                  <p class="field-help">超过后自动拆块；填 0 表示不限制体积（maxArchiveBytes）</p>
+                </div>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- 4. 历史档案中的图片与文件处理 -->
+        <section class="card-section">
+          <div class="section-head">
+            <h2>历史档案中的图片与文件</h2>
+            <span class="section-meta">仅影响已折叠的旧历史 · 最近几轮始终保留原图</span>
+          </div>
+          <div class="radio-list">
+            <label class="radio-item">
+              <input type="radio" name="archiveMediaMode" value="omit-inline">
+              <div>
+                <strong>省略旧图内联字节，保留本地路径与外链（推荐）</strong>
+                <span>折叠进历史档案的截图、音频或文件丢弃 Base64 原字节并写入占位说明，保留消息里的本地路径、外链 URL 和 file_id，大幅省 Token 且避免单张大图触发提前拆箱。</span>
+              </div>
+            </label>
+            <label class="radio-item">
+              <input type="radio" name="archiveMediaMode" value="omit">
+              <div>
+                <strong>历史档案全部转为纯文本占位（最省体积）</strong>
+                <span>历史档案不附带任何图片/文件分块，外链 URL、file_id 与本地路径均保留在文字说明中，适合纯文本代理或限制多模态附件数量的渠道。</span>
+              </div>
+            </label>
+            <label class="radio-item">
+              <input type="radio" name="archiveMediaMode" value="keep">
+              <div>
+                <strong>完整保留原图与附件分块</strong>
+                <span>将历史轮次中的图片和文件按原生格式附带在历史档案里，适合需反复对照早期设计稿、或客户端无法自行读取本地路径的纯对话场景。</span>
+              </div>
+            </label>
+          </div>
+        </section>
+
+        <!-- 5. 压缩联动与新会话切换 -->
+        <section class="card-section">
+          <div class="section-head">
+            <h2>配合客户端压缩（/compact）与新会话切换</h2>
+            <span class="section-meta">避免上游残留旧会话计数</span>
+          </div>
+          <div class="radio-list">
+            <label class="radio-item">
+              <input type="radio" name="rotateMode" value="on-epoch-or-compact">
+              <div>
+                <strong>触发折叠或客户端执行 /compact 压缩时切换新会话（推荐）</strong>
+                <span>平时保持原会话不变；自动打包翻代或你在客户端压缩上下文后，自动给上游切换新会话计数。</span>
+              </div>
+            </label>
+            <label class="radio-item">
+              <input type="radio" name="rotateMode" value="always-scoped">
+              <div>
+                <strong>始终按对话开头自动区分新旧会话</strong>
+                <span>根据当前对话开头自动识别新旧会话，网关重启或任意客户端自定义压缩后也不会串号。</span>
+              </div>
+            </label>
+            <label class="radio-item">
+              <input type="radio" name="rotateMode" value="on-epoch">
+              <div>
+                <strong>仅在触发折叠时切换新会话</strong>
+                <span>只有达到轮数/步数上限执行打包后才切换；客户端普通压缩不改会话标识。</span>
+              </div>
+            </label>
+            <label class="radio-item">
+              <input type="radio" name="rotateMode" value="never">
+              <div>
+                <strong>只打包历史正文，不切换会话标识</strong>
+                <span>适用于完全无状态、只按单次请求体消息数计费或限流的渠道。</span>
+              </div>
+            </label>
+          </div>
+        </section>
+
+        <!-- 6. 高级协议与压缩细项 -->
+        <section class="card-section">
+          <details class="fold-panel">
+            <summary>高级选项：会话标识细节、压缩检测、协议清洗与模型过滤</summary>
+            <div class="fold-body">
+              <div class="sub-group-title">会话标识切换细项</div>
+              <div class="toggle-grid">
+                <label class="check-card">
+                  <input type="checkbox" id="skRotatePromptCacheKey">
+                  <div class="check-copy">
+                    <strong>切换 prompt_cache_key</strong>
+                    <span>Codex Responses / OpenAI 兼容线路用来区分新旧会话的主标识。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="skRotateOnEncrypted">
+                  <div class="check-copy">
+                    <strong>加密压缩时同步切新会话</strong>
+                    <span>Codex 出现新加密 compaction 块后自动开启全新上游会话。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="skRotateAnthropicUserId">
+                  <div class="check-copy">
+                    <strong>切换 Anthropic metadata.user_id</strong>
+                    <span>仅当 Claude 渠道按 metadata.user_id 里的 session_id 计数时开启。</span>
+                  </div>
+                </label>
+              </div>
+
+              <div class="wm-sub-grid two-col" style="margin-top: 12px;">
+                <div class="field">
+                  <label for="skMaxKeyLength">会话标识最大长度（32–256）</label>
+                  <input type="number" id="skMaxKeyLength" min="32" max="256" step="1">
+                </div>
+                <div class="field">
+                  <label for="skHashLength">起点指纹长度（4–32）</label>
+                  <input type="number" id="skHashLength" min="4" max="32" step="1">
+                </div>
+              </div>
+
+              <div class="sub-group-title">压缩检测与协议清洗</div>
+              <div class="toggle-grid">
+                <label class="check-card">
+                  <input type="checkbox" id="compDetect">
+                  <div class="check-copy">
+                    <strong>自动检测客户端压缩摘要</strong>
+                    <span>识别 Claude Code / Codex / OpenCode / 通用中英文压缩摘要。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="compPreserveBarrier">
+                  <div class="check-copy">
+                    <strong>保留加密 compaction 屏障</strong>
+                    <span>绝不拆解或文本化 Codex 加密压缩块，仅折叠屏障之后的新轮次。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="compRespectEndpoint">
+                  <div class="check-copy">
+                    <strong>放行 /responses/compact 端点</strong>
+                    <span>让远端加密压缩接口原样直达上游。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="compTrackMemory">
+                  <div class="check-copy">
+                    <strong>启用起点跳变追踪</strong>
+                    <span>同一会话下首轮内容突变时自动判定为压缩或重置。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="respStripIds">
+                  <div class="check-copy">
+                    <strong>Responses 跨代剥离服务端 item.id</strong>
+                    <span>保留 call_id 配对，避免跨会话因服务端条目 ID 归属冲突报错。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="respDropReasoning">
+                  <div class="check-copy">
+                    <strong>Responses 跨代清理历史 reasoning</strong>
+                    <span>避免跨会话携带旧账号/旧会话密文 reasoning 触发 400。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="respDropPrevId">
+                  <div class="check-copy">
+                    <strong>Responses 跨代清除 previous_response_id</strong>
+                    <span>切换新会话时移除旧响应链指针与 conversation 引用。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="respPreserveInclude">
+                  <div class="check-copy">
+                    <strong>保留顶层 include 字段</strong>
+                    <span>保持 reasoning.encrypted_content 请求开关，兼容严格校验的上游。</span>
+                  </div>
+                </label>
+                <label class="check-card">
+                  <input type="checkbox" id="anthIncludeThinking">
+                  <div class="check-copy">
+                    <strong>Anthropic 归档保留明文 thinking</strong>
+                    <span>默认关闭以节省归档体积；始终不保留签名与密文块。</span>
+                  </div>
+                </label>
+              </div>
+
+              <div class="wm-sub-grid" style="margin-top: 14px;">
+                <div class="field">
+                  <label for="anthTurnMode">Anthropic 轮次计数方式</label>
+                  <select id="anthTurnMode">
+                    <option value="logical">仅按用户发的消息计轮（默认）</option>
+                    <option value="user-messages">工具回传消息也计入轮数</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="filterAgents">仅对指定客户端生效（留空不限）</label>
+                  <input type="text" id="filterAgents" placeholder="codex, claude-code">
+                </div>
+                <div class="field">
+                  <label for="filterModels">仅对指定模型前缀生效（留空不限）</label>
+                  <input type="text" id="filterModels" placeholder="gpt-6.1, claude-sonnet">
+                </div>
+              </div>
+
+              <div class="field" style="margin-top: 12px;">
+                <label for="compSummaryPatterns">自定义压缩摘要关键词（每行一个，不区分大小写）</label>
+                <textarea id="compSummaryPatterns" placeholder="例如：[HANDOFF_SUMMARY]"></textarea>
+              </div>
+            </div>
+          </details>
+
+          <details class="fold-panel">
+            <summary>查看最终生效的完整 options JSON</summary>
+            <pre class="json-box" id="jsonPreview">{}</pre>
+          </details>
+        </section>
+      </fieldset>
+    </div>
+
+    <footer class="page-footer">
+      <span class="footer-status" id="footerStatus">正在连接 Magpie…</span>
+      <div class="footer-actions">
+        <button type="button" class="btn" id="resetScopeButton" disabled>重置当前范围</button>
+        <button type="button" class="btn btn-primary" id="saveBottomButton" disabled>保存配置</button>
+      </div>
+    </footer>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

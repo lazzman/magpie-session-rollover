@@ -1,0 +1,54 @@
+{
+  "enabled": false,
+  "log": true,
+  "protocols": [
+    "responses",
+    "anthropic",
+    "chat"
+  ],
+  "watermarks": {
+    "stepCountMode": "model-turns",
+    "maxTurns": 20,
+    "triggerTurns": 18,
+    "chunkTurns": 15,
+    "maxSteps": 100,
+    "triggerSteps": 90,
+    "chunkSteps": 75,
+    "keepRecentTurns": 3,
+    "keepRecentSteps": 12,
+    "maxArchiveChunks": 6,
+    "maxArchiveBytes": 196608
+  },
+  "archive": {
+    "media": "omit-inline"
+  },
+  "sessionKey": {
+    "rotate": "on-epoch-or-compact",
+    "rotatePromptCacheKey": true,
+    "rotateOnEncryptedCompaction": true,
+    "rotateAnthropicUserId": false
+  },
+  "providers": {
+    "new-provider-10": {
+      "enabled": true,
+      "watermarks": {
+        "stepCountMode": "model-turns",
+        "maxTurns": 20,
+        "triggerTurns": 18,
+        "chunkTurns": 15,
+        "maxSteps": 100,
+        "triggerSteps": 90,
+        "chunkSteps": 75
+      },
+      "archive": {
+        "media": "omit-inline"
+      }
+    },
+    "design-review-provider": {
+      "enabled": true,
+      "archive": {
+        "media": "keep"
+      }
+    }
+  }
+}

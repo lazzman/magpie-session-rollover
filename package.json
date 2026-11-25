@@ -1,0 +1,103 @@
+{
+  "name": "magpie-middleware-session-rollover",
+  "version": "0.1.0",
+  "description": "Magpie 无损分代会话折叠中间件：面向 Codex Responses / Anthropic / Chat，绕过渠道轮次与执行步骤上限并兼容客户端手动/自动压缩",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "session-rollover.middleware.js",
+    "lib",
+    "options.example.json",
+    "README.md",
+    "SPEC.md",
+    "page"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-middleware",
+    "codex",
+    "responses",
+    "anthropic",
+    "chat",
+    "session-rollover",
+    "turn-limit"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check session-rollover.middleware.js && node --check lib/hash.js && node --check lib/config.js && node --check lib/compaction.js && node --check lib/planner.js && node --check lib/archive.js && node --check lib/responses.js && node --check lib/anthropic.js && node --check lib/chat.js && node --check lib/engine.js && node --check page/app.js",
+    "test:moejs": "cd test/moejs && go test -count=1 -v ./..."
+  },
+  "magpie": {
+    "middleware": "./session-rollover.middleware.js",
+    "options": {
+      "enabled": false,
+      "log": false,
+      "protocols": [
+        "responses",
+        "anthropic",
+        "chat"
+      ],
+      "agents": [],
+      "models": [],
+      "watermarks": {
+        "stepCountMode": "model-turns",
+        "maxTurns": 20,
+        "triggerTurns": 16,
+        "chunkTurns": 13,
+        "maxSteps": 100,
+        "triggerSteps": 80,
+        "chunkSteps": 65,
+        "keepRecentTurns": 3,
+        "keepRecentSteps": 12,
+        "maxArchiveChunks": 6,
+        "maxArchiveBytes": 196608
+      },
+      "archive": {
+        "media": "omit-inline"
+      },
+      "compaction": {
+        "detectClientCompaction": true,
+        "preserveCompactionItems": true,
+        "respectCompactEndpoint": true,
+        "trackInMemory": true,
+        "summaryPatterns": []
+      },
+      "sessionKey": {
+        "rotate": "on-epoch-or-compact",
+        "hashLength": 8,
+        "maxKeyLength": 64,
+        "rotatePromptCacheKey": true,
+        "rotateOnEncryptedCompaction": true,
+        "rotateAnthropicUserId": false
+      },
+      "responses": {
+        "stripServerItemIds": true,
+        "dropReasoningOnRollover": true,
+        "dropPreviousResponseId": true,
+        "convertWebSearchOnFold": true,
+        "preserveEncryptedInclude": true
+      },
+      "anthropic": {
+        "turnCountMode": "logical",
+        "includeThinkingInArchive": false
+      },
+      "providers": {},
+      "aliases": {}
+    },
+    "page": {
+      "title": "Session Rollover",
+      "titles": {
+        "zh": "会话折叠",
+        "zh-TW": "會話折疊"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
+    },
+    "permissions": [
+      "providers:list"
+    ]
+  }
+}
