@@ -166,10 +166,11 @@
     return null
   }
 
-  function validateMergedPolicy(policy) {
+  function getPolicyValidation(policy) {
+    function invalid(message, field) { return { message: message, field: field } }
     var wm = policy.watermarks
     if (wm.stepCountMode !== "model-turns" && wm.stepCountMode !== "tool-calls") {
-      return "步数算法 (stepCountMode) 必须为 model-turns 或 tool-calls"
+      return invalid("步数算法必须为模型输出段数或工具调用次数", "wmStepCountMode")
     }
     var intFields = [
       ["maxTurns", 2],
@@ -187,33 +188,54 @@
       var key = intFields[idx][0]
       var minVal = intFields[idx][1]
       if (!Number.isSafeInteger(wm[key]) || wm[key] < minVal) {
-        return (WM_FIELD_LABELS[key] || ("watermarks." + key)) + " 必须为不小于 " + minVal + " 的整数"
+        return invalid((WM_FIELD_LABELS[key] || ("watermarks." + key)) + " 必须为不小于 " + minVal + " 的整数", key === "maxArchiveBytes" ? "wmMaxArchiveKB" : "wm" + key[0].toUpperCase() + key.slice(1))
       }
     }
-    if (wm.triggerTurns > wm.maxTurns) return "第几轮开始打包 (triggerTurns) 不能大于渠道轮次上限 (maxTurns)"
-    if (wm.keepRecentTurns >= wm.triggerTurns) return "末尾保留最近几轮 (keepRecentTurns) 必须小于第几轮开始打包 (triggerTurns)"
+    if (wm.triggerTurns > wm.maxTurns) return invalid("开始打包轮数不能大于渠道轮次上限", "wmTriggerTurns")
+    if (wm.keepRecentTurns >= wm.triggerTurns) return invalid("保留轮数必须小于开始打包轮数", "wmKeepRecentTurns")
     if (wm.chunkTurns > wm.triggerTurns - wm.keepRecentTurns) {
-      return "每次打包最早几轮 (chunkTurns) 不能超过「开始打包轮数 - 保留轮数」(" + (wm.triggerTurns - wm.keepRecentTurns) + ")"
+      return invalid("每次打包轮数不能超过「开始打包轮数 - 保留轮数」(" + (wm.triggerTurns - wm.keepRecentTurns) + ")", "wmChunkTurns")
     }
-    if (wm.triggerSteps > wm.maxSteps) return "第几步开始打包 (triggerSteps) 不能大于渠道步数上限 (maxSteps)"
-    if (wm.keepRecentSteps >= wm.triggerSteps) return "末尾保留最近几步 (keepRecentSteps) 必须小于第几步开始打包 (triggerSteps)"
+    if (wm.triggerSteps > wm.maxSteps) return invalid("开始打包步数不能大于渠道步数上限", "wmTriggerSteps")
+    if (wm.keepRecentSteps >= wm.triggerSteps) return invalid("保留步数必须小于开始打包步数", "wmKeepRecentSteps")
     if (wm.chunkSteps > wm.triggerSteps - wm.keepRecentSteps) {
-      return "每次打包最早几步 (chunkSteps) 不能超过「开始打包步数 - 保留步数」(" + (wm.triggerSteps - wm.keepRecentSteps) + ")"
+      return invalid("每次打包步数不能超过「开始打包步数 - 保留步数」(" + (wm.triggerSteps - wm.keepRecentSteps) + ")", "wmChunkSteps")
     }
     var archiveMedia = policy.archive && policy.archive.media
     if (archiveMedia !== "omit-inline" && archiveMedia !== "omit" && archiveMedia !== "keep") {
-      return "历史档案图片/文件处理策略 (archive.media) 必须为 omit-inline、omit 或 keep"
+      return invalid("请选择有效的历史图片与文件处理策略", "archiveMediaDefault")
     }
     if (!Number.isSafeInteger(policy.sessionKey.maxKeyLength) || policy.sessionKey.maxKeyLength < 32 || policy.sessionKey.maxKeyLength > 256) {
-      return "会话标识最大长度必须在 32 到 256 之间"
+      return invalid("会话标识最大长度必须在 32 到 256 之间", "skMaxKeyLength")
     }
     if (!Number.isSafeInteger(policy.sessionKey.hashLength) || policy.sessionKey.hashLength < 4 || policy.sessionKey.hashLength > 32) {
-      return "起点指纹长度必须在 4 到 32 之间"
+      return invalid("起点指纹长度必须在 4 到 32 之间", "skHashLength")
     }
     if (!Array.isArray(policy.protocols) || policy.protocols.length === 0) {
-      return "请至少勾选一种适用协议"
+      return invalid("请至少勾选一种适用协议", "protoResponses")
     }
     return null
+  }
+
+  function validateMergedPolicy(policy) {
+    var error = getPolicyValidation(policy)
+    return error ? error.message : null
+  }
+
+  function getDocumentValidation(doc) {
+    var scopes = [GLOBAL_SCOPE].concat(Object.keys(doc.providers || {}))
+    for (var index = 0; index < scopes.length; index++) {
+      var scope = scopes[index]
+      var error = getPolicyValidation(mergePolicy(doc, scope === GLOBAL_SCOPE ? null : doc.providers[scope]))
+      if (error) return { scope: scope, field: error.field, message: (scope === GLOBAL_SCOPE ? "全局配置有误：" : "渠道 " + scope + " 配置有误：") + error.message }
+    }
+    return null
+  }
+
+  function formatTimestamp(value) {
+    var timestamp = typeof value === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:/.test(value) ? value.replace(" ", "T") : value
+    var date = timestamp ? new Date(timestamp) : null
+    return date && Number.isFinite(date.getTime()) ? date.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : value || "时间未知"
   }
 
   function parseListInput(raw) {
@@ -375,6 +397,9 @@
       matchPresetKey: matchPresetKey,
       mergePolicy: mergePolicy,
       validateMergedPolicy: validateMergedPolicy,
+      getPolicyValidation: getPolicyValidation,
+      getDocumentValidation: getDocumentValidation,
+      formatTimestamp: formatTimestamp,
       parseListInput: parseListInput,
       latestDiagnosticEntry: latestDiagnosticEntry,
       getDiagnosticOverview: getDiagnosticOverview,
@@ -398,12 +423,15 @@
     providers: [],
     dirty: false,
     saving: false,
+    loading: false,
+    configLoaded: false,
     validationError: null,
+    revealValidation: false,
     notice: null,
     view: "dashboardPanel",
     performanceChart: "latency",
-    diagnostics: { entries: [], loaded: false, loading: false, error: null, chartKind: "steps", page: 0 },
-    performance: { entries: [], available: false, error: null, truncated: false, stale: false },
+    diagnostics: { entries: [], loaded: false, loading: false, error: null, chartKind: "steps", page: 0, lastUpdated: null },
+    performance: { entries: [], available: false, error: null, truncated: false, stale: false, lastUpdated: null },
   }
 
   function applyTheme(theme) {
@@ -473,7 +501,8 @@
     document.querySelectorAll('[data-settings-only]').forEach(function (element) { element.hidden = !isSettings })
     $("settingsDirtyMark").hidden = !state.dirty
     $("saveTopButton").hidden = !isSettings
-    $("pageFooter").hidden = !isSettings && !state.dirty
+    $("reloadButton").hidden = !isSettings
+    $("pageFooter").hidden = !isSettings && !state.dirty && !state.validationError
     $("resetScopeButton").hidden = !isSettings
     $("editSettingsLink").hidden = isSettings
     $("removeProviderBtn").hidden = !isSettings || state.scope === GLOBAL_SCOPE || !Object.prototype.hasOwnProperty.call(state.doc.providers, state.scope)
@@ -485,12 +514,14 @@
   function navigateToView(hash) {
     history.pushState(null, "", hash)
     state.view = resolvePageView(hash)
+    if (state.view !== "settingsPanel") state.revealValidation = false
     renderPageView()
     $("pageBody").scrollTop = 0
   }
 
   function navigatePage() {
     state.view = resolvePageView(location.hash)
+    if (state.view !== "settingsPanel") state.revealValidation = false
     renderPageView()
     $("pageBody").scrollTop = 0
   }
@@ -554,6 +585,7 @@
       var ov = state.doc.providers[id]
       var btn = document.createElement("button")
       btn.type = "button"
+      btn.disabled = state.saving || state.loading
       btn.className = "chip"
       btn.dataset.active = state.scope === id ? "true" : "false"
       var dot = document.createElement("span")
@@ -580,8 +612,15 @@
     $("wmCustomBadge").hidden = !isAdvancedWatermarksCustomized(wm)
   }
 
+  function renderPolicySummaries(policy) {
+    $("protocolsSummary").textContent = "诊断日志与协议 · 日志" + (policy.log ? "已开" : "已关") + " · " + policy.protocols.length + " 种协议"
+    $("archiveSettingsSummary").textContent = "历史图片与附件 · " + ({ "omit-inline": "省略内联字节（推荐）", omit: "纯文本占位", keep: "完整保留" }[policy.archive.media] || "待选择")
+    $("sessionSettingsSummary").textContent = "会话切换 · " + ({ "on-epoch-or-compact": "折叠或压缩时切换（推荐）", "always-scoped": "按对话开头区分", "on-epoch": "仅折叠时切换", never: "不切换" }[policy.sessionKey.rotate] || "待选择")
+  }
+
   function renderWatermarkPreview(policy) {
     var wm = policy.watermarks
+    $("watermarkSummary").textContent = "打包时机与效果 · 第 " + wm.triggerTurns + " 轮 / 第 " + wm.triggerSteps + " 步"
     renderPresetAndAdvancedState(wm)
 
     var isModelTurns = wm.stepCountMode !== "tool-calls"
@@ -720,6 +759,8 @@
     $("anthTurnMode").value = policy.anthropic.turnCountMode || "logical"
     $("anthIncludeThinking").checked = !!policy.anthropic.includeThinkingInArchive
 
+    renderPolicySummaries(policy)
+
     $("filterAgents").value = (policy.agents || []).join(", ")
     $("filterModels").value = (policy.models || []).join(", ")
 
@@ -794,36 +835,85 @@
     }
   }
 
-  function validateEntireDoc() {
-    var rootErr = validateMergedPolicy(mergePolicy(state.doc, null))
-    if (rootErr) return "全局配置有误：" + rootErr
-    var ids = Object.keys(state.doc.providers)
-    for (var idx = 0; idx < ids.length; idx++) {
-      var id = ids[idx]
-      var err = validateMergedPolicy(mergePolicy(state.doc, state.doc.providers[id]))
-      if (err) return "渠道 " + id + " 配置有误：" + err
+  function revealField(field) {
+    for (var parent = field.parentElement; parent; parent = parent.parentElement) {
+      if (parent.tagName === "DETAILS") parent.open = true
     }
-    return null
+  }
+
+  function renderValidation() {
+    var error = state.validationError
+    document.querySelectorAll("[data-field-error]").forEach(function (message) {
+      var field = $(message.dataset.fieldError)
+      message.hidden = true
+      field.setAttribute("aria-invalid", "false")
+      var descriptions = (field.getAttribute("aria-describedby") || "").split(/\s+/).filter(function (id) { return id && id !== message.id })
+      if (descriptions.length) field.setAttribute("aria-describedby", descriptions.join(" "))
+      else field.removeAttribute("aria-describedby")
+    })
+    $("locateErrorButton").hidden = !error
+    if (!error || !state.revealValidation || error.scope !== state.scope) return
+    var field = $(error.field)
+    if (!field) return
+    var message = $(error.field + "Error")
+    if (!message) {
+      message = document.createElement("p")
+      message.id = error.field + "Error"
+      message.className = "field-error"
+      message.dataset.fieldError = error.field
+      var host = field.closest(".field, .limit-card, .protocol-row, .radio-list") || field.parentElement
+      host.appendChild(message)
+    }
+    message.hidden = false
+    message.textContent = error.message
+    field.setAttribute("aria-invalid", "true")
+    field.setAttribute("aria-describedby", ((field.getAttribute("aria-describedby") || "") + " " + message.id).trim())
+    revealField(field)
+  }
+
+  function locateValidationError() {
+    var error = state.validationError
+    if (!error || state.saving || state.loading) return
+    state.scope = error.scope
+    state.revealValidation = true
+    navigateToView("#settingsPanel")
+    renderAll()
+    var field = $(error.field)
+    if (field) {
+      revealField(field)
+      field.scrollIntoView({ block: "center" })
+      field.focus({ preventScroll: true })
+    }
+  }
+
+  function setConfigBusy() {
+    var busy = state.saving || state.loading
+    $("formFieldset").disabled = busy || !state.configLoaded
+    $("formFieldset").setAttribute("aria-busy", String(busy))
+    $("providerSelect").disabled = busy || !state.configLoaded
+    $("reloadButton").disabled = busy
+    $("removeProviderBtn").disabled = busy
+    $("resetScopeButton").disabled = busy || !state.configLoaded
+    document.querySelectorAll("#configuredChips button").forEach(function (button) { button.disabled = busy })
   }
 
   function updateDerivedUi() {
     var serialized = JSON.stringify(state.doc, null, 2)
     $("jsonPreview").textContent = serialized
     state.dirty = serialized !== state.savedSnapshot
-    state.validationError = validateEntireDoc()
+    state.validationError = getDocumentValidation(state.doc)
 
-    var canSave = state.dirty && !state.saving && !state.validationError
+    var canSave = state.configLoaded && state.dirty && !state.saving && !state.loading && !state.validationError
     $("saveTopButton").disabled = !canSave
     $("saveBottomButton").disabled = !canSave
-    $("resetScopeButton").disabled = state.saving
+    setConfigBusy()
+    renderValidation()
 
     if (state.validationError) {
-      var activeErr = validateMergedPolicy(getActivePolicy())
-      if (activeErr && /(triggerTurns|chunkTurns|keepRecentTurns|triggerSteps|chunkSteps|keepRecentSteps|maxArchiveChunks|maxArchiveBytes|stepCountMode)/.test(activeErr)) {
-        $("wmAdvancedPanel").open = true
-      }
-      showBanner(state.validationError, "error")
-      setFooterStatus("存在配置校验错误，修正后可保存")
+      showBanner(state.revealValidation ? state.validationError.message : "", "error")
+      setFooterStatus("存在配置错误，点击「定位错误」修正后保存")
+    } else if (state.saving || state.loading) {
+      setFooterStatus(state.saving ? "正在保存，完成前暂不能编辑…" : "正在读取配置，原有草稿会保留至读取成功…")
     } else if (state.notice) {
       showBanner(state.notice.text, state.notice.tone)
       setFooterStatus(state.notice.footer || (state.dirty ? "有未保存更改，点击「保存配置」立即生效" : "配置已同步至 Magpie（保存后对下一条请求立即生效）"))
@@ -846,6 +936,7 @@
   }
 
   function commitFormToDoc() {
+    if (state.saving || state.loading || !state.configLoaded) return
     state.notice = null
     var nextPolicy = readFormPolicy()
     if (state.scope === GLOBAL_SCOPE) {
@@ -858,6 +949,7 @@
     renderProviderSelect()
     renderWatermarkPreview(nextPolicy)
     updateDerivedUi()
+    renderPolicySummaries(nextPolicy)
   }
 
   function renderAll() {
@@ -958,8 +1050,8 @@
         rect.appendChild(title)
       })
     })
-    $("diagnosticsChartStart").textContent = points.length ? (points[0].timestamp || "时间未知") : "较早"
-    $("diagnosticsChartEnd").textContent = points.length ? (points[points.length - 1].timestamp || "时间未知") : "最新"
+    $("diagnosticsChartStart").textContent = points.length ? formatTimestamp(points[0].timestamp) : "较早"
+    $("diagnosticsChartEnd").textContent = points.length ? formatTimestamp(points[points.length - 1].timestamp) : "最新"
     var data = $("diagnosticsChartData")
     data.textContent = ""
     if (!points.length) {
@@ -980,7 +1072,7 @@
     var body = table.createTBody()
     points.forEach(function (point) {
       var row = body.insertRow()
-      ;[(point.timestamp || "时间未知") + " · " + point.provider, point.before, point.after].forEach(function (value) {
+      ;[formatTimestamp(point.timestamp) + " · " + point.provider, point.before, point.after].forEach(function (value) {
         row.insertCell().textContent = String(value)
       })
     })
@@ -996,7 +1088,7 @@
         : "当前范围暂无已完成请求。发起请求并等待结束后刷新。"
       : "未找到已完成请求记录。请确认 Magpie 已产生用量记录；便携版非标准目录暂不支持。")
     if (!data.available && !state.diagnostics.loading && !data.error && state.diagnostics.error) status = "请求数据服务未连接。请重新打开插件页或点击「刷新数据」重试。"
-    $("requestPerformanceStatus").textContent = status
+    $("requestPerformanceStatus").textContent = status + (data.lastUpdated ? " · 最后成功读取 " + formatTimestamp(data.lastUpdated) : "")
     if (data.stale && summary.total) $("requestPerformanceStatus").textContent += " · 刷新失败，正显示上次成功读取的数据"
     var rate = summary.successRate
     $("requestSuccessRate").textContent = rate === null ? "—" : rate.toFixed(1) + "%"
@@ -1073,7 +1165,7 @@
       dot.appendChild(title)
     })
     function timeLabel(point) {
-      return point ? new Date(point.timestamp).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—"
+      return point ? formatTimestamp(point.timestamp) : "—"
     }
     $("requestLatencyStart").textContent = timeLabel(points[0])
     $("requestLatencyEnd").textContent = timeLabel(points[points.length - 1])
@@ -1110,9 +1202,9 @@
     var overview = getDiagnosticOverview(entry)
     var panel = $("diagnosticsOverview")
     var scopeLabel = state.scope === GLOBAL_SCOPE ? "全部渠道" : state.scope
-    panel.dataset.state = overview ? "ready" : logs.loading ? "loading" : logs.error ? "error" : "empty"
+    panel.dataset.state = logs.error ? overview ? "stale" : "error" : overview ? "ready" : logs.loading ? "loading" : "empty"
     $("diagnosticsOverviewMeta").textContent = overview
-      ? "范围：" + scopeLabel + " · 记录：" + overview.provider + " · " + overview.protocol + " · " + overview.timestamp
+      ? "范围：" + scopeLabel + " · 记录：" + overview.provider + " · " + overview.protocol + " · " + formatTimestamp(overview.timestamp)
       : "范围：" + scopeLabel
     $("diagnosticsOverviewNote").textContent = overview
       ? (logs.error ? "读取失败，正显示上次成功获取的记录。" : "") + "计数按插件口径统计最近一次请求体，不是客户端全量累计；本地压缩或未发送的历史不可见。同一渠道有多个会话时，此处显示该渠道最新记录。"
@@ -1133,6 +1225,25 @@
     $("diagnosticsOverviewGeneration").textContent = overview ? overview.generation : "—"
   }
 
+  function renderDashboardStatus() {
+    var logs = state.diagnostics
+    var performance = state.performance
+    var messages = []
+    var hasError = !!logs.error || !!performance.error || performance.stale
+    if (logs.error) messages.push("折叠记录：" + logs.error)
+    else if (!logs.loading && !latestDiagnosticEntry(logs.entries, state.scope)) messages.push("暂无折叠记录。请到「配置」开启目标渠道的「输出诊断日志」，保存后发起请求并刷新。")
+    if (performance.error || performance.stale) messages.push("请求表现：" + (performance.error || "刷新失败，显示上次数据。"))
+    else if (!performance.available && !logs.loading) messages.push("暂无请求表现数据，请等待请求结束后刷新。")
+    var updated = []
+    if (logs.lastUpdated) updated.push("折叠记录 " + formatTimestamp(logs.lastUpdated))
+    if (performance.lastUpdated) updated.push("请求表现 " + formatTimestamp(performance.lastUpdated))
+    $("dashboardDataStatus").textContent = (hasError ? "数据刷新失败，以下各项按所示时间显示。" : logs.loading ? "正在刷新，暂保留已有数据。" : "") + messages.join(" ")
+    $("dashboardDataStatus").hidden = !$("dashboardDataStatus").textContent
+    $("dashboardDataStatus").dataset.tone = hasError ? "error" : "normal"
+    $("dashboardUpdatedAt").textContent = updated.length ? "最后成功读取：" + updated.join(" · ") : "尚未成功读取数据"
+    $("dashboardPerformanceSummary").dataset.stale = String(performance.stale || !!performance.error)
+  }
+
   function renderDiagnostics() {
     var logs = state.diagnostics
     var list = $("diagnosticsList")
@@ -1149,6 +1260,7 @@
     scopeFilter.disabled = state.scope === GLOBAL_SCOPE
     if (scopeFilter.disabled) scopeFilter.checked = false
     renderDiagnosticOverview(latestDiagnosticEntry(logs.entries, state.scope), logs)
+    renderDashboardStatus()
     renderDiagnosticChart()
     renderRequestPerformance()
     renderPerformanceView()
@@ -1178,7 +1290,8 @@
       details.className = "fold-panel diagnostic-entry"
       var summary = document.createElement("summary")
       var time = document.createElement("time")
-      time.textContent = entry.timestamp || "时间未知"
+      time.textContent = formatTimestamp(entry.timestamp)
+      time.title = entry.timestamp || "时间未知"
       if (entry.timestamp) time.dateTime = entry.timestamp.replace(" ", "T")
       var provider = document.createElement("span")
       provider.className = "diagnostic-provider"
@@ -1251,6 +1364,7 @@
       state.diagnostics.truncated = result.truncated
       state.diagnostics.loaded = true
       state.diagnostics.error = typeof result.diagnosticError === "string" ? result.diagnosticError : null
+      if (!state.diagnostics.error) state.diagnostics.lastUpdated = new Date().toISOString()
       var performance = isObj(result.performance) ? result.performance : { error: "当前日志服务尚未提供请求表现，请重新启用插件并重开页面。" }
       state.performance = performance.error ? Object.assign({}, state.performance, { error: performance.error, stale: state.performance.available }) : {
         entries: Array.isArray(performance.entries) ? performance.entries.slice(0, 500) : [],
@@ -1258,6 +1372,7 @@
         truncated: performance.truncated === true,
         error: null,
         stale: false,
+        lastUpdated: performance.available === true ? new Date().toISOString() : null,
       }
     } catch (error) {
       state.diagnostics.error = error.name === "AbortError" ? "日志读取超时，请点击刷新重试。" : error.message
@@ -1289,8 +1404,10 @@
   }
 
   function handleFormInteraction(ev) {
+    if (state.saving || state.loading) return
     var target = ev && ev.target
     if (target && target.id === "providerSelect") return
+    if (ev && ev.type === "change") state.revealValidation = true
     if (target && target.id === "wmMaxTurns") {
       syncDerivedTurnsFromInput()
     } else if (target && target.id === "wmMaxSteps") {
@@ -1309,6 +1426,7 @@
       })
     })
     $("providerSelect").addEventListener("change", function (ev) {
+      if (state.saving || state.loading) return
       state.scope = ev.target.value
       state.notice = null
       state.diagnostics.page = 0
@@ -1316,6 +1434,7 @@
     })
 
     $("removeProviderBtn").addEventListener("click", function () {
+      if (state.saving || state.loading) return
       if (state.scope === GLOBAL_SCOPE) return
       state.notice = null
       delete state.doc.providers[state.scope]
@@ -1324,6 +1443,7 @@
     })
 
     $("resetScopeButton").addEventListener("click", function () {
+      if (state.saving || state.loading) return
       state.notice = null
       if (state.scope === GLOBAL_SCOPE) {
         var providers = state.doc.providers
@@ -1359,6 +1479,7 @@
 
     document.querySelectorAll(".preset-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
+        if (state.saving || state.loading) return
         var preset = PRESETS[btn.dataset.preset]
         if (!preset) return
         $("wmMaxTurns").value = preset.maxTurns
@@ -1375,10 +1496,25 @@
 
     $("formFieldset").addEventListener("input", handleFormInteraction)
     $("formFieldset").addEventListener("change", handleFormInteraction)
+    $("formFieldset").addEventListener("focusout", function (event) {
+      if (event.target.matches("input, select, textarea") && !state.saving && !state.loading) {
+        state.revealValidation = true
+        updateDerivedUi()
+      }
+    })
 
     $("saveTopButton").addEventListener("click", saveOptions)
     $("saveBottomButton").addEventListener("click", saveOptions)
-    $("reloadButton").addEventListener("click", loadAll)
+    $("reloadButton").addEventListener("click", function () {
+      if (state.saving || state.loading) return
+      if (!state.dirty) { loadAll(); return }
+      $("discardDraftDialog").returnValue = ""
+      $("discardDraftDialog").showModal()
+    })
+    $("discardDraftDialog").addEventListener("close", function () {
+      if ($("discardDraftDialog").returnValue === "discard") loadAll()
+    })
+    $("locateErrorButton").addEventListener("click", locateValidationError)
     $("refreshDiagnosticsButton").addEventListener("click", refreshDiagnostics)
     $("refreshPerformanceButton").addEventListener("click", refreshDiagnostics)
     $("refreshLogsButton").addEventListener("click", refreshDiagnostics)
@@ -1420,8 +1556,11 @@
   }
 
   async function loadAll() {
-    $("formFieldset").disabled = true
-    $("providerSelect").disabled = true
+    if (state.saving || state.loading) return
+    state.loading = true
+    $("saveTopButton").disabled = true
+    $("saveBottomButton").disabled = true
+    setConfigBusy()
     state.notice = null
     setFooterStatus("正在读取插件配置…")
     showBanner("", "")
@@ -1431,18 +1570,20 @@
         : clone(DEFAULTS)
       state.doc = normalizeDocument(raw)
       state.savedSnapshot = JSON.stringify(state.doc, null, 2)
-      $("formFieldset").disabled = false
-      $("providerSelect").disabled = false
+      state.configLoaded = true
+      state.revealValidation = true
       renderAll()
       await loadProviders()
     } catch (error) {
-      showBanner("读取 Magpie 配置失败：" + (error && error.message ? error.message : String(error)), "error")
-      setFooterStatus("加载失败，可点击右上角「重新加载」")
+      state.notice = { text: "读取配置失败，原有草稿未改动：" + (error && error.message ? error.message : String(error)), tone: "error", footer: "加载失败，草稿仍保留，可重新加载重试" }
+    } finally {
+      state.loading = false
+      updateDerivedUi()
     }
   }
 
   async function saveOptions() {
-    if (state.saving || state.validationError) return
+    if (state.saving || state.loading || !state.configLoaded || state.validationError) return
     if (!globalThis.magpie || !globalThis.magpie.options) {
       state.notice = { text: "请在 Magpie 客户端内打开此页面以保存配置。", tone: "error", footer: "当前处于离线预览模式" }
       updateDerivedUi()
@@ -1450,13 +1591,15 @@
     }
     state.saving = true
     state.notice = null
+    var submitted = clone(state.doc)
+    setConfigBusy()
     setSaveButtonsBusy(true)
     $("saveTopButton").disabled = true
     $("saveBottomButton").disabled = true
     setFooterStatus("正在保存至 Magpie…")
     try {
-      var saved = await globalThis.magpie.options.set(clone(state.doc))
-      state.doc = normalizeDocument(saved || state.doc)
+      var saved = await globalThis.magpie.options.set(submitted)
+      state.doc = normalizeDocument(saved || submitted)
       state.savedSnapshot = JSON.stringify(state.doc, null, 2)
       state.notice = { text: "配置已保存并热加载，下一条匹配请求将立即生效。", tone: "success", footer: "已保存" }
       state.saving = false
@@ -1468,6 +1611,7 @@
     } finally {
       state.saving = false
       setSaveButtonsBusy(false)
+      updateDerivedUi()
     }
   }
 

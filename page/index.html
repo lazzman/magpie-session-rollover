@@ -21,7 +21,7 @@
         </div>
       </header>
 
-      <div class="banner" id="statusBanner" hidden></div>
+      <div class="banner" id="statusBanner" role="status" aria-live="polite" hidden></div>
 
       <nav class="page-nav" aria-label="会话折叠主页面">
         <a href="#dashboardPanel" aria-current="page">仪表盘</a>
@@ -47,7 +47,7 @@
             </div>
             <button type="button" class="btn btn-danger" id="removeProviderBtn" hidden>移除此渠道覆盖</button>
           </div>
-          <p class="hint" id="providerHint" data-settings-only>从上方选择渠道，开启「启用会话折叠」并保存即可单独配置；建议全局保持关闭。路由组与备用渠道会按实际命中的渠道独立生效。</p>
+          <p class="hint" id="providerHint" data-settings-only>选择渠道 → 开启折叠 → 保存。建议全局保持关闭，仅为受限渠道配置。</p>
           <div class="provider-chips" id="configuredChips" data-settings-only></div>
         </section>
 
@@ -55,44 +55,41 @@
       <section class="view-panel settings-panel" id="settingsPanel" aria-labelledby="settingsHeading" hidden>
         <h2 class="visually-hidden" id="settingsHeading">插件配置</h2>
       <fieldset id="formFieldset" disabled>
-        <!-- 2. 总开关与协议范围 -->
-        <section class="card-section config-section">
-          <div class="section-head">
-            <h2>启用与适用协议</h2>
-            <span class="section-meta" id="overrideBadge"></span>
-          </div>
-          <div class="toggle-grid">
-            <label class="check-card">
-              <input type="checkbox" id="optEnabled">
-              <div class="check-copy">
-                <strong>启用会话折叠</strong>
-                <span>未接近上限时原样发送；快到上限时会折叠旧文字与工具记录。历史图片/文件如何处理可在下方单独设置。</span>
-              </div>
-            </label>
-            <label class="check-card">
-              <input type="checkbox" id="optLog">
-              <div class="check-copy">
-                <strong>输出诊断日志</strong>
-                <span>在 Magpie 网关日志中记录每次请求是否折叠、折叠前后轮数/步数与会话切换状态。</span>
-              </div>
-            </label>
-          </div>
-          <p class="hint"><a class="diagnostics-link" href="#diagnosticsPanel">查看诊断日志</a> · 切换到「日志」查看历史记录。</p>
-          <div class="protocol-row" role="group" aria-label="启用协议">
-            <label class="protocol-pill"><input type="checkbox" id="protoResponses" value="responses"><span>Codex Responses</span></label>
-            <label class="protocol-pill"><input type="checkbox" id="protoAnthropic" value="anthropic"><span>Anthropic Messages</span></label>
-            <label class="protocol-pill"><input type="checkbox" id="protoChat" value="chat"><span>OpenAI Chat</span></label>
-          </div>
-        </section>
-
-        <!-- 3. 渠道上限与折叠设置 -->
+        <!-- 2. 渠道上限与折叠设置 -->
         <section class="card-section config-section">
           <div class="section-head">
             <h2>渠道上限与折叠设置</h2>
             <span class="section-meta">选一个预设或填 2 个上限数字即可，其余自动算好</span>
           </div>
 
-          <!-- 概念速览：大白话 + 实例一眼分清「一轮」与「一步」 -->
+          <div class="limit-grid">
+            <div class="limit-card">
+              <label for="wmMaxTurns">渠道最多允许你发几轮消息</label>
+              <div class="input-with-unit">
+                <input type="number" id="wmMaxTurns" min="2" max="1000" step="1">
+                <span class="input-unit">轮</span>
+              </div>
+              <p class="field-help">例如报错「已满 20 轮对话」就填 20；修改后自动推算安全折叠时机。</p>
+            </div>
+            <div class="limit-card">
+              <label for="wmMaxSteps">渠道最多允许 AI 执行几步</label>
+              <div class="input-with-unit">
+                <input type="number" id="wmMaxSteps" min="2" max="10000" step="1">
+                <span class="input-unit">步</span>
+              </div>
+              <p class="field-help">例如报错「模型已回复 105 轮」建议填 100（预留少量安全余量更稳）。</p>
+            </div>
+          </div>
+
+          <details class="compact-details settings-disclosure">
+            <summary>快速套用渠道预设</summary>
+            <div class="preset-bar">
+              <button type="button" class="preset-btn" data-preset="standard20">常见限制：20 轮 / 100 步（推荐）</button>
+              <button type="button" class="preset-btn" data-preset="strict10">严格限制：10 轮 / 50 步</button>
+              <button type="button" class="preset-btn" data-preset="relaxed30">宽松限制：30 轮 / 150 步</button>
+            </div>
+          </details>
+
           <details class="concept-help compact-details"><summary>一轮、一步怎么算？</summary>
           <div class="concept-guide">
             <div class="concept-grid">
@@ -131,33 +128,8 @@
           </div>
           </details>
 
-          <div class="preset-bar">
-            <button type="button" class="preset-btn" data-preset="standard20">常见限制：20 轮 / 100 步（推荐）</button>
-            <button type="button" class="preset-btn" data-preset="strict10">严格限制：10 轮 / 50 步</button>
-            <button type="button" class="preset-btn" data-preset="relaxed30">宽松限制：30 轮 / 150 步</button>
-          </div>
-
-          <div class="limit-grid">
-            <div class="limit-card">
-              <label for="wmMaxTurns">渠道最多允许你发几轮消息</label>
-              <div class="input-with-unit">
-                <input type="number" id="wmMaxTurns" min="2" max="1000" step="1">
-                <span class="input-unit">轮</span>
-              </div>
-              <p class="field-help">例如报错「已满 20 轮对话」就填 20；修改后自动推算安全折叠时机。</p>
-            </div>
-            <div class="limit-card">
-              <label for="wmMaxSteps">渠道最多允许 AI 执行几步</label>
-              <div class="input-with-unit">
-                <input type="number" id="wmMaxSteps" min="2" max="10000" step="1">
-                <span class="input-unit">步</span>
-              </div>
-              <p class="field-help">例如报错「模型已回复 105 轮」建议填 100（预留少量安全余量更稳）。</p>
-            </div>
-          </div>
-
-          <div class="preview-card" id="watermarkPreview">
-            <div class="preview-title">当前策略效果预览</div>
+          <details class="preview-card" id="watermarkPreview">
+            <summary class="preview-title" id="watermarkSummary">打包时机与效果</summary>
             <div class="meter-row">
               <div class="meter-label">
                 <span>你发的消息（轮次）</span>
@@ -189,7 +161,7 @@
               <p class="preview-summary-line" id="previewTurnSummary"></p>
               <p class="preview-summary-line" id="previewStepSummary"></p>
             </div>
-          </div>
+          </details>
 
           <!-- 折叠高级微调参数：95% 用户无需展开 -->
           <details class="fold-panel wm-advanced" id="wmAdvancedPanel">
@@ -269,15 +241,49 @@
           </details>
         </section>
 
-        <!-- 4. 历史档案中的图片与文件处理 -->
+        <!-- 3. 启用与适用协议 -->
         <section class="card-section config-section">
           <div class="section-head">
-            <h2>历史档案中的图片与文件</h2>
-            <span class="section-meta">仅影响已折叠的旧历史 · 最近几轮始终保留原图</span>
+            <h2>启用与适用协议</h2>
+            <span class="section-meta" id="overrideBadge"></span>
           </div>
+          <div class="toggle-grid">
+            <label class="check-card">
+              <input type="checkbox" id="optEnabled">
+              <div class="check-copy">
+                <strong>启用会话折叠</strong>
+                <span>快到上限时打包旧历史，最近对话保持原样。</span>
+              </div>
+            </label>
+          </div>
+          <details class="compact-details settings-disclosure">
+            <summary id="protocolsSummary">诊断日志与适用协议</summary>
+            <div class="toggle-grid">
+              <label class="check-card">
+                <input type="checkbox" id="optLog">
+                <div class="check-copy">
+                  <strong>输出诊断日志</strong>
+                  <span>在 Magpie 网关日志中记录每次请求是否折叠、折叠前后轮数/步数与会话切换状态。</span>
+                </div>
+              </label>
+            </div>
+            <p class="hint"><a class="diagnostics-link" href="#diagnosticsPanel">查看诊断日志</a> · 切换到「日志」查看历史记录。</p>
+            <div class="protocol-row" role="group" aria-label="启用协议">
+              <label class="protocol-pill"><input type="checkbox" id="protoResponses" value="responses"><span>Codex Responses</span></label>
+              <label class="protocol-pill"><input type="checkbox" id="protoAnthropic" value="anthropic"><span>Anthropic Messages</span></label>
+              <label class="protocol-pill"><input type="checkbox" id="protoChat" value="chat"><span>OpenAI Chat</span></label>
+            </div>
+          </details>
+        </section>
+
+        <!-- 4. 历史档案中的图片与文件处理 -->
+        <section class="card-section config-section">
+          <details class="fold-panel settings-disclosure">
+            <summary id="archiveSettingsSummary">历史图片与附件 · 省略内联字节（推荐）</summary>
+            <p class="hint">仅影响已折叠的旧历史，最近几轮始终保留原图。</p>
           <div class="radio-list">
             <label class="radio-item">
-              <input type="radio" name="archiveMediaMode" value="omit-inline">
+              <input type="radio" id="archiveMediaDefault" name="archiveMediaMode" value="omit-inline">
               <div>
                 <strong>省略旧图内联字节，保留本地路径与外链（推荐）</strong>
                 <span>折叠进历史档案的截图、音频或文件丢弃 Base64 原字节并写入占位说明，保留消息里的本地路径、外链 URL 和 file_id，大幅省 Token 且避免单张大图触发提前拆箱。</span>
@@ -298,14 +304,14 @@
               </div>
             </label>
           </div>
+          </details>
         </section>
 
         <!-- 5. 压缩联动与新会话切换 -->
         <section class="card-section config-section">
-          <div class="section-head">
-            <h2>配合客户端压缩（/compact）与新会话切换</h2>
-            <span class="section-meta">避免上游残留旧会话计数</span>
-          </div>
+          <details class="fold-panel settings-disclosure">
+            <summary id="sessionSettingsSummary">会话切换 · 折叠或压缩时切换（推荐）</summary>
+            <p class="hint">配合客户端 /compact 压缩，避免上游残留旧会话计数。</p>
           <div class="radio-list">
             <label class="radio-item">
               <input type="radio" name="rotateMode" value="on-epoch-or-compact">
@@ -336,6 +342,7 @@
               </div>
             </label>
           </div>
+          </details>
         </section>
 
         <!-- 6. 高级协议与压缩细项 -->
@@ -489,6 +496,8 @@
           <h2 id="dashboardHeading">仪表盘</h2>
           <button type="button" class="btn" id="refreshDiagnosticsButton">刷新数据</button>
         </div>
+        <p class="data-status" id="dashboardDataStatus" role="status" aria-live="polite" hidden></p>
+        <p class="hint data-updated" id="dashboardUpdatedAt">尚未成功读取数据</p>
         <p class="hint">展示所选范围最近一次请求的折叠状态和最近已完成请求表现。</p>
         <div class="diagnostics-overview" id="diagnosticsOverview" data-state="empty">
           <div class="diagnostics-overview-head">
@@ -551,7 +560,7 @@
           <p class="diagnostics-overview-note" id="diagnosticsOverviewNote">计数仅代表最近一次经过插件的请求体；客户端此前压缩或未随请求发送的历史不计入。</p>
           </details>
         </div>
-        <dl class="dashboard-quick-stats" aria-label="最近请求表现">
+        <dl class="dashboard-quick-stats" id="dashboardPerformanceSummary" aria-label="最近请求表现">
           <div><dt>成功率</dt><dd id="dashboardSuccessRate">—</dd></div>
           <div><dt>最近耗时</dt><dd id="dashboardLatestDuration">—</dd></div>
           <div><dt>统计请求</dt><dd id="dashboardSampleCount">—</dd></div>
@@ -620,6 +629,8 @@
           <button type="button" class="btn" id="refreshLogsButton">刷新日志</button>
         </div>
         <p class="hint">最多显示最近 200 条本插件折叠诊断记录。开启目标渠道的「输出诊断日志」并发起请求后，来这里查看折叠历史与明细。</p>
+        <details class="compact-details log-trend-details">
+          <summary>查看最近请求的折叠趋势</summary>
         <figure class="request-history">
           <figcaption class="request-history-head">
             <div><h3 id="diagnosticsChartHeading">最近请求的折叠效果</h3><p id="diagnosticsChartNote">按时间排列，最多 12 次请求，不是同一会话的累计值。</p></div>
@@ -637,6 +648,7 @@
           <div class="request-chart-times" aria-hidden="true"><span id="diagnosticsChartStart">较早</span><span id="diagnosticsChartEnd">最新</span></div>
           <details class="request-chart-data"><summary>查看图表数据</summary><div id="diagnosticsChartData"></div></details>
         </figure>
+        </details>
         <div class="diagnostics-filters">
           <label class="check-card"><input type="checkbox" id="diagnosticsScopeOnly"><span>仅看当前渠道</span></label>
           <label class="check-card"><input type="checkbox" id="diagnosticsEventsOnly"><span>仅看折叠、切换或异常</span></label>
@@ -653,14 +665,24 @@
     </div>
 
     <footer class="page-footer" id="pageFooter" hidden>
-      <span class="footer-status" id="footerStatus">正在连接 Magpie…</span>
+      <span class="footer-status" id="footerStatus" role="status" aria-live="polite">正在连接 Magpie…</span>
       <div class="footer-actions">
+        <button type="button" class="btn" id="locateErrorButton" hidden>定位错误</button>
         <a class="btn" id="editSettingsLink" href="#settingsPanel" hidden>继续编辑</a>
         <button type="button" class="btn" id="resetScopeButton" disabled>重置当前范围</button>
         <button type="button" class="btn btn-primary" id="saveBottomButton" disabled>保存配置</button>
       </div>
     </footer>
   </div>
+
+  <dialog id="discardDraftDialog" aria-labelledby="discardDraftHeading" aria-describedby="discardDraftDescription">
+    <h2 id="discardDraftHeading">放弃未保存的更改？</h2>
+    <p id="discardDraftDescription">重新加载会用 Magpie 中的配置替换当前草稿。取消可继续编辑。</p>
+    <form method="dialog" class="dialog-actions">
+      <button class="btn" value="cancel" autofocus>继续编辑</button>
+      <button class="btn btn-danger" value="discard">放弃更改并重新加载</button>
+    </form>
+  </dialog>
 
   <script src="start.js" defer></script>
 </body>

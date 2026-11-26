@@ -25,6 +25,7 @@ test("package.json 正确声明 magpie.page 与 providers:list 权限且静态�
 
   assert.equal(pkg.main, "./page-service.js")
   assert.equal(pkg.magpie.page.service.port, 3491)
+  assert.deepEqual(pkg.magpie.options.watermarks, JSON.parse(JSON.stringify(DEFAULT_CONFIG.watermarks)))
   assert.ok(pkg.files.includes("server"))
   for (const rel of ["page/index.html", "page/style.css", "page/app.js", "page/start.js", "page/icon.svg", "page-service.js", "server/page-service.js"]) {
     assert.ok(fs.existsSync(path.join(rootDir, rel)), "缺失配置页文件: " + rel)
@@ -129,6 +130,21 @@ test("page/app.js 默认值、自动推算水位、预设与后端配置校验�
   assert.ok(logic.validateMergedPolicy(badMode), "非法 stepCountMode 应返回中文错误")
 
   assert.deepEqual(Array.from(logic.parseListInput("codex, claude-code\nopencode")), ["codex", "claude-code", "opencode"])
+})
+
+test("跨渠道校验能精确定位字段，日志时间适配短格式", () => {
+  const logic = loadPageLogic()
+  const invalid = logic.getDocumentValidation({
+    ...JSON.parse(JSON.stringify(logic.DEFAULTS)),
+    providers: { "test-provider": { enabled: true, watermarks: { maxTurns: 0 } } },
+  })
+  assert.equal(invalid.scope, "test-provider")
+  assert.notEqual(invalid.scope, "__global__", "跨渠道校验错误应保留其原作用范围，供定位按钮选择跳转")
+  assert.equal(invalid.field, "wmMaxTurns")
+  assert.match(invalid.message, /test-provider/)
+  assert.ok(logic.formatTimestamp("2026-11-25T12:34:56.000Z").length < 30)
+  assert.ok(logic.formatTimestamp("2026-11-25 12:34:56").length < 30)
+  assert.equal(logic.formatTimestamp("not a date"), "not a date")
 })
 
 test("诊断概览按当前范围取最近请求，并显示实际轮数、步数与折叠结果", () => {
@@ -316,7 +332,7 @@ test("渠道配置保留下拉选择入口，移除手动输入与添加按钮�
   const css = fs.readFileSync(path.join(rootDir, "page/style.css"), "utf8")
   assert.ok(html.includes('id="providerSelect"'), "下拉选择渠道入口应保留")
   assert.ok(html.includes('id="removeProviderBtn"'), "已有渠道配置仍应允许移除")
-  assert.ok(html.includes("从上方选择渠道"), "应说明选择渠道后直接配置的路径")
+  assert.ok(html.includes("选择渠道 → 开启折叠 → 保存"), "应说明选择渠道后直接配置的路径")
   for (const removed of ["customProviderInput", "addProviderBtn", "manual-provider-row"]) {
     assert.ok(![html, app, css].some((source) => source.includes(removed)), "不应残留手动添加入口或引用：" + removed)
   }
