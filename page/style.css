@@ -984,10 +984,208 @@ textarea,
 }
 
 .diagnostics-filters {
+  display: grid;
+  gap: 12px;
+  margin-block: 16px 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.diagnostics-filter-head {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-block: 14px 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.diagnostics-filter-head h3,
+.diagnostics-latest-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.diagnostics-filter-head .hint { margin-top: 4px; }
+.diagnostics-filter-head > .btn { margin-inline-start: auto; }
+
+.diagnostics-filter-controls {
+  display: grid;
+  grid-template-columns: minmax(14rem, 1fr) minmax(12rem, 0.8fr) minmax(10rem, auto);
+  align-items: end;
+  gap: 10px;
+}
+
+.diagnostics-filter-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.diagnostics-filter-field input,
+.diagnostics-filter-field select {
+  width: 100%;
+  min-height: 40px;
+}
+
+.diagnostics-filter-field .select-wrap { width: 100%; }
+
+.diagnostics-filter-controls .check-card {
+  align-items: center;
+  min-height: 40px;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+
+.diagnostics-latest {
+  margin-block: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.diagnostics-latest-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+
+.diagnostics-latest-meta,
+.diagnostics-latest-note,
+.diagnostics-scope-label {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.diagnostics-latest-meta { margin: 6px 0 0; font-variant-numeric: tabular-nums; }
+.diagnostics-latest-note { margin-top: 10px; }
+
+.diagnostics-latest-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 12px 0 0;
+}
+
+.diagnostics-latest-metrics > div {
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.diagnostics-latest-metrics dt { color: var(--muted); font-size: 11px; }
+.diagnostics-latest-metrics dd { margin: 3px 0 0; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+.diagnostics-scope-label { margin: 4px 0 0; }
+
+.diagnostics .section-head h2 { font-size: 20px; line-height: 1.2; }
+
+.logs-pagination .btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.logs-pagination .btn[aria-disabled="true"]:hover {
+  border-color: var(--border);
+}
+
+.diagnostics-cache-summary {
+  margin-block: 12px 16px;
+  padding-block: 12px;
+  border-block: 1px solid var(--border);
+}
+
+.diagnostics-cache-heading,
+.diagnostics-cache-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+}
+
+.diagnostics-cache-heading {
+  justify-content: space-between;
+}
+
+.diagnostics-cache-heading h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.diagnostics-cache-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.diagnostics-cache-stats {
+  margin-block: 10px 6px;
+}
+
+.diagnostics-cache-note {
+  max-width: 72ch;
+  margin-block: 6px 0;
+}
+
+.diagnostics-cache-details {
+  margin-block: 8px 0;
+}
+
+.diagnostics-cache-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 16px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diagnostics-cache-list li {
+  min-width: 0;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.diagnostics-cache-record-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+}
+
+.diagnostics-cache-record-head time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.diagnostics-cache-record-head span {
+  overflow-wrap: anywhere;
+}
+
+.diagnostics-cache-record-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 6px 0 0;
+}
+
+.diagnostics-cache-record-stats dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.diagnostics-cache-record-stats dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .diagnostics-overview {
@@ -1278,6 +1476,34 @@ textarea,
   overflow-wrap: anywhere;
 }
 
+.request-cache {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.request-cache-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 24px;
+  margin: 12px 0 8px;
+}
+
+.request-cache-stats dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.request-cache-stats dd {
+  margin: 4px 0 0;
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.request-cache .hint {
+  max-width: 72ch;
+}
+
 .request-latency .request-chart-scale {
   flex-basis: 4rem;
   overflow-wrap: anywhere;
@@ -1327,6 +1553,16 @@ textarea,
 @container page-view (min-width: 34rem) {
   .request-performance-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container page-view (min-width: 56rem) {
+  .request-performance-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .request-cache {
+    grid-column: auto;
   }
 }
 
@@ -1577,6 +1813,12 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .request-chart-switch button, summary, select {
     min-height: 44px;
   }
+  .diagnostics-filters .check-card,
+  .diagnostics-filters input[type="search"],
+  .diagnostics-filters select,
+  .diagnostics-filters .btn {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 599px) {
@@ -1586,6 +1828,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .header-actions:has(#reloadButton[hidden]):has(#saveTopButton[hidden]) { display: none; }
   .scope-panel { padding-bottom: 12px; }
   .settings-panel .config-section { padding-block: 12px; }
+  .diagnostics-filter-controls { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 380px) {
@@ -1700,12 +1943,6 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   color: var(--danger);
 }
 
-.diagnostics-filters .check-card {
-  align-items: center;
-  font-size: 13px;
-  padding: 9px 12px;
-}
-
 .diagnostics-filters input:disabled + span {
   color: var(--muted);
 }
@@ -1758,3 +1995,9 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 
 .diagnostic-metrics dt { color: var(--muted); }
 .diagnostic-metrics dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+@container page-view (min-width: 42rem) {
+  .diagnostics-cache-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

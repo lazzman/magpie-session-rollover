@@ -241,11 +241,11 @@ test("请求对比图按范围与协议口径隔离，最多保留最近十二�
 test("请求表现按渠道统计成功率、耗时与错误分布，取消和未知结果不进入分母", () => {
   const logic = loadPageLogic()
   const entries = [
-    { timestamp: "2026-11-25T11:10:09Z", provider: "p1", outcome: "unknown", durationMs: null },
-    { timestamp: "2026-11-25T11:10:08Z", provider: "p1", outcome: "success", durationMs: 0 },
-    { timestamp: "2026-11-25T11:10:07Z", provider: "p1", outcome: "failure", errorCategory: "rate-limit", durationMs: 2000 },
+    { timestamp: "2026-11-25T11:10:09Z", provider: "p1", outcome: "unknown", durationMs: null, cacheUnknown: true },
+    { timestamp: "2026-11-25T11:10:08Z", provider: "p1", outcome: "success", durationMs: 0, cacheReadTokens: 60, cachePromptTokens: 200 },
+    { timestamp: "2026-11-25T11:10:07Z", provider: "p1", outcome: "failure", errorCategory: "rate-limit", durationMs: 2000, cacheReadTokens: 20, cachePromptTokens: 100 },
     { timestamp: "2026-11-25T11:10:06Z", provider: "p1", outcome: "canceled", durationMs: 5000 },
-    { timestamp: "2026-11-25T11:10:05Z", provider: "p2", outcome: "failure", errorCategory: "auth", durationMs: 1000 },
+    { timestamp: "2026-11-25T11:10:05Z", provider: "p2", outcome: "failure", errorCategory: "auth", durationMs: 1000, cacheReadTokens: 900, cachePromptTokens: 1000 },
   ]
   const summary = logic.summarizeRequestMetrics(entries, "p1")
   assert.equal(summary.total, 4)
@@ -260,12 +260,49 @@ test("请求表现按渠道统计成功率、耗时与错误分布，取消和�
   assert.equal(summary.trend[0].durationMs, 5000)
   assert.equal(summary.categories.find((category) => category.key === "rate-limit").count, 1)
   assert.equal(summary.categories.find((category) => category.key === "auth").count, 0)
+  assert.equal(summary.cacheReadTokens, 80)
+  assert.equal(summary.cachePromptTokens, 300)
+  assert.equal(summary.cacheHitRate, 80 / 300 * 100)
+  assert.equal(summary.cacheMetricsCount, 2)
+  assert.equal(summary.cacheUnknownCount, 1)
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.getRequestCacheDisplay({ cacheReadTokens: 80, cachePromptTokens: 300 }))),
+    { read: "80", hitRate: "26.7%" },
+  )
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.getRequestCacheDisplay({ cacheUnknown: true }))),
+    { read: "未报告", hitRate: "未报告" },
+  )
   assert.equal(logic.summarizeRequestMetrics(entries, "__global__").failure, 2)
+  assert.equal(logic.summarizeRequestMetrics(entries, "__global__").cacheReadTokens, 980)
   assert.equal(logic.summarizeRequestMetrics([], "p1").successRate, null)
+  assert.equal(logic.summarizeRequestMetrics([], "p1").cacheReadTokens, null)
+  assert.equal(logic.summarizeRequestMetrics([{ provider: "p1", cacheUnknown: true }], "p1").cacheHitRate, null)
+  assert.equal(logic.formatRequestTokens(12345), "12,345")
+  assert.equal(logic.formatRequestTokens(null), "暂无数据")
   assert.equal(logic.summarizeRequestMetrics([entries[3]], "p1").successRate, null)
   assert.equal(logic.formatRequestDuration(null), "—")
   assert.equal(logic.formatRequestDuration(0), "0 ms")
   assert.equal(logic.formatRequestDuration(1500), "1.5 s")
+})
+
+test("请求表现页提供可按渠道查看的缓存读取 Token、命中率和口径说明", () => {
+  const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
+  for (const id of ["requestCacheReadTokens", "requestCacheHitRate", "requestCacheMeter", "requestCacheNote"]) {
+    assert.ok(html.includes('id="' + id + '"'), "页面缺少缓存统计元素: " + id)
+  }
+  assert.match(html, /作用渠道/)
+  assert.match(html, /缓存读取 Token/)
+})
+
+test("日志页显示按渠道汇总的请求缓存和最近请求明细，并说明不与折叠记录逐条关联", () => {
+  const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
+  for (const id of ["diagnosticsCacheReadTokens", "diagnosticsCacheHitRate", "diagnosticsCacheNote", "diagnosticsCacheDetails", "diagnosticsCacheRows"]) {
+    assert.ok(html.includes('id="' + id + '"'), "日志页缺少请求缓存元素: " + id)
+  }
+  assert.match(html, /Magpie 用量记录/)
+  assert.match(html, /不逐条配对/)
+  assert.match(html, /仅看上方所选渠道/)
 })
 
 test("耗时趋势最多二十个样本，P95 使用全量耗时样本的最近秩且缺失不当作零", () => {
@@ -326,6 +363,43 @@ test("日志每页最多十条，筛选减少样本时页码收敛，空态不�
   assert.equal(logic.getDiagnosticPage([], 1).entries.length, 0)
 })
 
+test("日志筛选组合支持渠道、事件、异常和大小写不敏感搜索", () => {
+  const logic = loadPageLogic()
+  const entries = [
+    { timestamp: "2026-11-26T10:00:00Z", report: { provider: "coding", protocol: "responses", folded: true } },
+    { timestamp: "2026-11-26T10:01:00Z", report: { provider: "coding", protocol: "anthropic", failed: true, error: "Gateway timeout" } },
+    { timestamp: "2026-11-26T10:02:00Z", report: { provider: "design", protocol: "chat", sessionKeyRotated: true } },
+    { timestamp: "2026-11-26T10:03:00Z", report: { provider: "design", protocol: "chat", skipped: true } },
+  ]
+  const snapshot = JSON.stringify(entries)
+
+  assert.equal(logic.filterDiagnosticEntries(entries, {}).length, 4)
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.filterDiagnosticEntries(entries, { currentScopeOnly: true, scope: "coding" }))),
+    entries.slice(0, 2),
+  )
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.filterDiagnosticEntries(entries, { eventKind: "events" }))),
+    [entries[0], entries[2]],
+  )
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.filterDiagnosticEntries(entries, { eventKind: "errors" }))),
+    [entries[1]],
+  )
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.filterDiagnosticEntries(entries, { search: "GATEWAY TIMEOUT" }))),
+    [entries[1]],
+  )
+  assert.equal(JSON.stringify(entries), snapshot, "筛选不应修改原始日志数据")
+})
+
+test("日志页空状态区分未找到日志文件、无诊断记录和旧服务", () => {
+  const logic = loadPageLogic()
+  assert.match(logic.getDiagnosticSourceEmptyMessage(0), /找不到 Magpie 日志文件/)
+  assert.match(logic.getDiagnosticSourceEmptyMessage(1), /已找到 Magpie 日志文件/)
+  assert.match(logic.getDiagnosticSourceEmptyMessage(null), /暂无匹配记录/)
+})
+
 test("渠道配置保留下拉选择入口，移除手动输入与添加按钮及其绑定", () => {
   const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
   const app = fs.readFileSync(path.join(rootDir, "page/app.js"), "utf8")
@@ -345,7 +419,7 @@ test("页面所有下拉框复用统一容器和箭头，保留原生选择控�
   const wrappedSelects = Array.from(html.matchAll(
     /<div class="select-wrap">\s*<select\b[^>]*id="([^"]+)"[^>]*>[\s\S]*?<\/select>\s*<svg class="chevron"[^>]*aria-hidden="true"[^>]*>/g,
   ), (match) => match[1])
-  assert.deepEqual(selects, ["providerSelect", "wmStepCountMode", "anthTurnMode"])
+  assert.deepEqual(selects, ["providerSelect", "wmStepCountMode", "anthTurnMode", "diagnosticsEventFilter"])
   assert.deepEqual(wrappedSelects, selects, "所有下拉框应使用相同的装饰箭头而非系统默认外观")
   assert.match(css, /\.scope-bar > \.select-wrap\s*\{\s*flex: 1 1 260px;/, "渠道栏的横向伸展不应影响纵向表单字段的高度")
 })
@@ -379,6 +453,21 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   assert.ok(html.includes('id="diagnosticsOverviewTurns"'), "概览应显示折叠前后轮数")
   assert.ok(html.includes('id="diagnosticsOverviewSteps"'), "概览应显示折叠前后步数")
   assert.ok(html.includes('id="diagnosticsOverviewFoldDetails"'), "概览应显示整轮与轮内档案块数")
+  assert.ok(html.includes('id="diagnosticsLatest"'), "日志页应显示当前范围最近一次请求摘要")
+  assert.ok(html.includes('id="diagnosticsLatestTurns"'), "日志页摘要应展示可见轮数")
+  assert.ok(html.includes('id="diagnosticsLatestArchives"'), "日志页摘要应展示档案块数量")
+  assert.ok(html.includes('id="diagnosticsChartScope"'), "趋势图应标明作用渠道范围")
+  assert.ok(html.includes('id="diagnosticsSearch"'), "日志列表应支持关键词搜索")
+  assert.ok(html.includes('id="clearDiagnosticsFilters"'), "日志筛选应提供一键清除")
+  assert.ok(html.includes('value="errors">仅异常</option>'), "日志事件类别应支持单独筛异常")
+  assert.ok(html.includes("不改变最近摘要、趋势或缓存统计"), "应明确日志筛选仅影响日志列表")
+  assert.ok(
+    html.indexOf('id="diagnosticsLatest"') < html.indexOf('class="diagnostics-filters"') &&
+      html.indexOf('class="diagnostics-filters"') < html.indexOf('id="diagnosticsList"') &&
+      html.indexOf('id="diagnosticsList"') < html.indexOf('class="compact-details log-trend-details"') &&
+      html.indexOf('class="compact-details log-trend-details"') < html.indexOf('class="diagnostics-cache-summary"'),
+    "日志摘要、筛选与列表应先于次要趋势和缓存明细展示",
+  )
   assert.ok(html.includes('<meter class="visually-hidden"'), "仪表应保留可访问的原生计量语义")
   assert.ok(html.includes('id="diagnosticsChart"'), "最近请求应有前后计数对比图")
   assert.ok(html.includes('id="diagnosticsChartData"'), "图表应提供可展开的数据表替代")
@@ -389,4 +478,10 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   assert.ok(css.includes("details::details-content"), "高级选项应在支持的浏览器中平滑展开")
   assert.ok(css.includes(".meter-track > span"), "水位预览的刻度变化应有连续反馈")
   assert.ok(app.includes('setAttribute("aria-busy", "true")'), "保存状态应传达给辅助技术")
+  assert.ok(app.includes('rawDetails.className = "diagnostic-raw"'), "原始 JSON 应放入单独折叠区")
+  assert.ok(app.includes("if (logs.lastUpdated && !logs.loading)"), "日志状态应显示最近成功读取时间")
+  assert.ok(app.includes('setAttribute("aria-disabled", String(page.page === 0))'), "分页应保留焦点并用 aria-disabled 表示边界")
+  assert.ok(!app.includes('refreshLogsButton").disabled = logs.loading'), "刷新期间不应禁用并移走当前焦点")
+  assert.ok(css.includes(".diagnostics-filters .check-card"), "日志筛选卡应有触屏尺寸")
+  assert.ok(css.includes(".diagnostics .section-head h2 { font-size: 20px"), "日志页标题层级应高于正文")
 })

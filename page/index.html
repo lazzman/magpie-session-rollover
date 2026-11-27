@@ -574,7 +574,7 @@
           <span class="section-meta" id="performancePanelScope">全部渠道</span>
           <button type="button" class="btn" id="refreshPerformanceButton">刷新数据</button>
         </div>
-        <p class="hint">最近已结束请求的成功率、耗时和错误类别；可用上方「作用渠道」切换范围。</p>
+        <p class="hint">最近已结束请求的成功率、耗时、错误类别和提示词缓存；可用上方「作用渠道」切换统计范围。</p>
         <div class="request-performance" id="requestPerformancePanel">
           <p class="hint" id="requestPerformanceStatus">等待已完成请求记录…</p>
           <div class="request-performance-grid">
@@ -598,6 +598,15 @@
             <dl class="request-duration-stats"><div><dt>最近一次</dt><dd id="requestLatestDuration">—</dd></div><div><dt>平均耗时</dt><dd id="requestAverageDuration">—</dd></div><div><dt>P95 耗时</dt><dd id="requestP95Duration">—</dd></div></dl>
               <p class="hint">完整请求总耗时，非首字延迟。</p>
             </div>
+            <section class="request-cache" aria-labelledby="requestCacheHeading">
+              <h4 id="requestCacheHeading">提示词缓存</h4>
+              <dl class="request-cache-stats">
+                <div><dt>缓存读取 Token</dt><dd id="requestCacheReadTokens">暂无数据</dd></div>
+                <div><dt>命中率</dt><dd id="requestCacheHitRate">—</dd></div>
+              </dl>
+              <meter class="visually-hidden" id="requestCacheMeter" min="0" max="100" value="0" aria-labelledby="requestCacheHeading" hidden></meter>
+              <p class="hint" id="requestCacheNote">等待已完成请求记录…</p>
+            </section>
           </div>
           <div class="performance-chart-nav" role="group" aria-label="请求表现图表">
             <button type="button" id="showLatencyChart" aria-pressed="true" aria-controls="performanceLatencyView">耗时趋势</button>
@@ -628,31 +637,50 @@
           <h2 id="diagnosticsHeading">日志与历史</h2>
           <button type="button" class="btn" id="refreshLogsButton">刷新日志</button>
         </div>
-        <p class="hint">最多显示最近 200 条本插件折叠诊断记录。开启目标渠道的「输出诊断日志」并发起请求后，来这里查看折叠历史与明细。</p>
-        <details class="compact-details log-trend-details">
-          <summary>查看最近请求的折叠趋势</summary>
-        <figure class="request-history">
-          <figcaption class="request-history-head">
-            <div><h3 id="diagnosticsChartHeading">最近请求的折叠效果</h3><p id="diagnosticsChartNote">按时间排列，最多 12 次请求，不是同一会话的累计值。</p></div>
-            <div class="request-chart-switch" role="group" aria-label="图表计数类型">
-              <button type="button" id="diagnosticsChartTurns" aria-pressed="false" aria-controls="diagnosticsChart">轮数</button>
-              <button type="button" id="diagnosticsChartSteps" aria-pressed="true" aria-controls="diagnosticsChart">步数</button>
-            </div>
-          </figcaption>
-          <div class="request-chart-legend"><span class="request-legend-before">折叠前</span><span class="request-legend-after">折叠后</span></div>
-          <div class="request-chart-plot">
-            <div class="request-chart-scale" id="diagnosticsChartScale" aria-hidden="true" hidden><span id="diagnosticsChartMax">—</span><span id="diagnosticsChartMid">—</span><span>0</span></div>
-            <svg class="request-chart" id="diagnosticsChart" viewBox="0 0 640 176" preserveAspectRatio="none" role="img" aria-labelledby="diagnosticsChartHeading" aria-describedby="diagnosticsChartDescription"><desc id="diagnosticsChartDescription">暂无诊断数据</desc></svg>
-            <p class="request-chart-empty" id="diagnosticsChartEmpty">发起请求后，这里会显示折叠前后的计数对比。</p>
+        <p class="hint">最近摘要、趋势和请求缓存按上方「作用渠道」统计；下方筛选只改变日志列表。请求缓存另从 Magpie 用量记录读取，两类记录不逐条配对。</p>
+        <section class="diagnostics-latest" id="diagnosticsLatest" data-state="empty" aria-labelledby="diagnosticsLatestHeading">
+          <div class="diagnostics-latest-head">
+            <h3 id="diagnosticsLatestHeading">最近一次请求摘要</h3>
+            <span class="diagnostic-event" id="diagnosticsLatestEvent">等待记录</span>
           </div>
-          <div class="request-chart-times" aria-hidden="true"><span id="diagnosticsChartStart">较早</span><span id="diagnosticsChartEnd">最新</span></div>
-          <details class="request-chart-data"><summary>查看图表数据</summary><div id="diagnosticsChartData"></div></details>
-        </figure>
-        </details>
-        <div class="diagnostics-filters">
-          <label class="check-card"><input type="checkbox" id="diagnosticsScopeOnly"><span>仅看当前渠道</span></label>
-          <label class="check-card"><input type="checkbox" id="diagnosticsEventsOnly"><span>仅看折叠、切换或异常</span></label>
-        </div>
+          <p class="diagnostics-latest-meta" id="diagnosticsLatestMeta">等待诊断记录</p>
+          <dl class="diagnostics-latest-metrics">
+            <div><dt>可见轮数</dt><dd id="diagnosticsLatestTurns">—</dd></div>
+            <div><dt id="diagnosticsLatestStepsLabel">执行步数</dt><dd id="diagnosticsLatestSteps">—</dd></div>
+            <div><dt>档案块</dt><dd id="diagnosticsLatestArchives">—</dd></div>
+            <div><dt>会话标识 · 代际</dt><dd id="diagnosticsLatestSession">—</dd></div>
+          </dl>
+          <p class="hint diagnostics-latest-note" id="diagnosticsLatestNote">统计范围：全部渠道。摘要不受下方日志筛选影响。</p>
+        </section>
+        <search class="diagnostics-filters" aria-labelledby="diagnosticsFiltersHeading" aria-controls="diagnosticsList">
+          <div class="diagnostics-filter-head">
+            <div>
+              <h3 id="diagnosticsFiltersHeading">筛选日志</h3>
+              <p class="hint">仅影响下方日志列表，不改变最近摘要、趋势或缓存统计。</p>
+            </div>
+            <button type="button" class="btn btn-sm" id="clearDiagnosticsFilters">清除筛选</button>
+          </div>
+          <div class="diagnostics-filter-controls">
+            <label class="diagnostics-filter-field diagnostics-search-field" for="diagnosticsSearch">
+              <span>关键词</span>
+              <input type="search" id="diagnosticsSearch" placeholder="搜索渠道、协议、事件或错误" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </label>
+            <div class="diagnostics-filter-field">
+              <label for="diagnosticsEventFilter">事件类别</label>
+              <div class="select-wrap">
+                <select id="diagnosticsEventFilter">
+                  <option value="all">全部记录</option>
+                  <option value="events">折叠、切换或压缩</option>
+                  <option value="errors">仅异常</option>
+                </select>
+                <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </div>
+            </div>
+            <label class="check-card"><input type="checkbox" id="diagnosticsScopeOnly"><span>仅看上方所选渠道</span></label>
+          </div>
+        </search>
         <p class="hint" id="diagnosticsStatus" role="status" aria-live="polite">正在连接诊断记录服务…</p>
         <ol class="diagnostics-list" id="diagnosticsList" aria-label="最近诊断记录"></ol>
         <nav class="logs-pagination" id="logsPagination" aria-label="日志分页" hidden>
@@ -660,6 +688,44 @@
           <span id="logsPageLabel" role="status">第 1 页</span>
           <button type="button" class="btn" id="nextLogsPage">下一页</button>
         </nav>
+        <details class="compact-details log-trend-details">
+          <summary>查看最近请求的折叠趋势</summary>
+          <figure class="request-history">
+            <figcaption class="request-history-head">
+              <div><h3 id="diagnosticsChartHeading">最近请求的折叠效果</h3><p id="diagnosticsChartNote">按时间排列，最多 12 次请求，不是同一会话的累计值。</p><p class="diagnostics-scope-label" id="diagnosticsChartScope">范围：全部渠道</p></div>
+              <div class="request-chart-switch" role="group" aria-label="图表计数类型">
+                <button type="button" id="diagnosticsChartTurns" aria-pressed="false" aria-controls="diagnosticsChart">轮数</button>
+                <button type="button" id="diagnosticsChartSteps" aria-pressed="true" aria-controls="diagnosticsChart">步数</button>
+              </div>
+            </figcaption>
+            <div class="request-chart-legend"><span class="request-legend-before">折叠前</span><span class="request-legend-after">折叠后</span></div>
+            <div class="request-chart-plot">
+              <div class="request-chart-scale" id="diagnosticsChartScale" aria-hidden="true" hidden><span id="diagnosticsChartMax">—</span><span id="diagnosticsChartMid">—</span><span>0</span></div>
+              <svg class="request-chart" id="diagnosticsChart" viewBox="0 0 640 176" preserveAspectRatio="none" role="img" aria-labelledby="diagnosticsChartHeading" aria-describedby="diagnosticsChartDescription"><desc id="diagnosticsChartDescription">暂无诊断数据</desc></svg>
+              <p class="request-chart-empty" id="diagnosticsChartEmpty">发起请求后，这里会显示折叠前后的计数对比。</p>
+            </div>
+            <div class="request-chart-times" aria-hidden="true"><span id="diagnosticsChartStart">较早</span><span id="diagnosticsChartEnd">最新</span></div>
+            <details class="request-chart-data"><summary>查看图表数据</summary><div id="diagnosticsChartData"></div></details>
+          </figure>
+        </details>
+        <section class="diagnostics-cache-summary" aria-labelledby="diagnosticsCacheHeading">
+          <div class="diagnostics-cache-heading">
+            <h3 id="diagnosticsCacheHeading">请求缓存</h3>
+            <div class="diagnostics-cache-meta">
+              <span id="diagnosticsCacheScope">全部渠道</span>
+              <a class="diagnostics-link" href="#performancePanel">完整请求表现</a>
+            </div>
+          </div>
+          <dl class="request-cache-stats diagnostics-cache-stats">
+            <div><dt>缓存读取 Token</dt><dd id="diagnosticsCacheReadTokens">暂无数据</dd></div>
+            <div><dt>命中率</dt><dd id="diagnosticsCacheHitRate">—</dd></div>
+          </dl>
+          <p class="hint diagnostics-cache-note" id="diagnosticsCacheNote">缓存数据来自 Magpie usage.jsonl，按上方渠道范围统计，不与折叠日志逐条关联。</p>
+          <details class="request-chart-data diagnostics-cache-details" id="diagnosticsCacheDetails" hidden>
+            <summary id="diagnosticsCacheDetailsSummary">查看最近请求缓存明细</summary>
+            <div id="diagnosticsCacheRows"></div>
+          </details>
+        </section>
       </section>
       </main>
     </div>

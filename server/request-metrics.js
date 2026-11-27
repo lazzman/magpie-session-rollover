@@ -7,6 +7,10 @@ export function defaultUsagePath(env = process.env, home = homedir()) {
   return join(folder, "magpie", "usage.jsonl")
 }
 
+function nonNegativeTokenCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
 export function parseRequestMetric(line) {
   let row
   try { row = JSON.parse(line) } catch { return null }
@@ -23,6 +27,14 @@ export function parseRequestMetric(line) {
       : status === 408 || status === 504 || /timeout|network|connection|transport/.test(errorType) ? "network"
         : status >= 500 ? "upstream" : status >= 400 ? "request" : "other"
   }
+  const inputTokens = nonNegativeTokenCount(row.in)
+  const cacheRead = nonNegativeTokenCount(row.cache_read)
+  const cacheWrite = nonNegativeTokenCount(row.cache_write)
+  const cacheUnknown = row.cache_unknown === true
+  const cachePromptTotal = inputTokens !== null && cacheRead !== null && cacheWrite !== null && !cacheUnknown
+    ? inputTokens + cacheRead + cacheWrite
+    : null
+  const cacheMetricsAvailable = Number.isSafeInteger(cachePromptTotal)
   return {
     timestamp: new Date(row.t).toISOString(),
     provider: typeof row.provider === "string" && row.provider.trim() ? row.provider.slice(0, 200) : "unknown",
@@ -30,6 +42,9 @@ export function parseRequestMetric(line) {
     status,
     outcome,
     errorCategory,
+    cacheReadTokens: cacheMetricsAvailable ? cacheRead : null,
+    cachePromptTokens: cacheMetricsAvailable ? cachePromptTotal : null,
+    cacheUnknown,
   }
 }
 

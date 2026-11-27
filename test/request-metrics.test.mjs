@@ -13,9 +13,32 @@ test("请求表现仅暴露固定统计字段，不返回账号、会话或错�
   }))
   assert.deepEqual(metric, {
     timestamp: "2026-11-25T11:10:08.000Z", provider: "p1", status: 400, durationMs: 1500, outcome: "failure", errorCategory: "request",
+    cacheReadTokens: null, cachePromptTokens: null, cacheUnknown: false,
   })
   assert.ok(!JSON.stringify(metric).includes("private"))
   for (const line of ["{", "null", "[]", row({ t: "invalid" })]) assert.equal(parseRequestMetric(line), null)
+})
+
+test("Magpie 缓存统计按输入、读取、写入 Token 归一，并排除未报告缓存的请求", () => {
+  const known = parseRequestMetric(row({ in: 120, cache_read: 80, cache_write: 40 }))
+  assert.equal(known.cacheReadTokens, 80)
+  assert.equal(known.cachePromptTokens, 240)
+  assert.equal(known.cacheUnknown, false)
+
+  const unknown = parseRequestMetric(row({ in: 120, cache_read: 0, cache_write: 0, cache_unknown: true }))
+  assert.equal(unknown.cacheReadTokens, null)
+  assert.equal(unknown.cachePromptTokens, null)
+  assert.equal(unknown.cacheUnknown, true)
+
+  for (const fields of [
+    { in: 120, cache_read: 80 },
+    { in: -1, cache_read: 80, cache_write: 40 },
+    { in: Number.MAX_SAFE_INTEGER, cache_read: 1, cache_write: 0 },
+  ]) {
+    const metric = parseRequestMetric(row(fields))
+    assert.equal(metric.cacheReadTokens, null)
+    assert.equal(metric.cachePromptTokens, null)
+  }
 })
 
 test("成功、失败、取消和未知结果独立判定，2xx 内的流式错误不计为成功", () => {

@@ -340,6 +340,12 @@
     var canceled = rows.filter(function (entry) { return entry.outcome === "canceled" }).length
     var durations = rows.filter(function (entry) { return Number.isFinite(entry.durationMs) && entry.durationMs >= 0 })
     var sorted = durations.map(function (entry) { return entry.durationMs }).sort(function (left, right) { return left - right })
+    var cacheRows = rows.filter(function (entry) {
+      return Number.isSafeInteger(entry.cacheReadTokens) && entry.cacheReadTokens >= 0 &&
+        Number.isSafeInteger(entry.cachePromptTokens) && entry.cachePromptTokens >= 0
+    })
+    var cacheReadTokens = cacheRows.length ? cacheRows.reduce(function (total, entry) { return total + entry.cacheReadTokens }, 0) : null
+    var cachePromptTokens = cacheRows.length ? cacheRows.reduce(function (total, entry) { return total + entry.cachePromptTokens }, 0) : null
     var categories = [
       ["auth", "认证 / 权限"], ["rate-limit", "限流 / 配额"], ["network", "超时 / 网络"],
       ["upstream", "上游服务"], ["request", "请求错误"], ["other", "其他错误"],
@@ -356,6 +362,11 @@
       canceled: canceled,
       unknown: rows.length - success - failure - canceled,
       successRate: success + failure ? success / (success + failure) * 100 : null,
+      cacheReadTokens: cacheReadTokens,
+      cachePromptTokens: cachePromptTokens,
+      cacheHitRate: cachePromptTokens > 0 ? cacheReadTokens / cachePromptTokens * 100 : null,
+      cacheMetricsCount: cacheRows.length,
+      cacheUnknownCount: rows.filter(function (entry) { return entry.cacheUnknown === true }).length,
       durationCount: durations.length,
       averageMs: sorted.length ? sorted.reduce(function (total, value) { return total + value }, 0) / sorted.length : null,
       p95Ms: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null,
@@ -368,6 +379,22 @@
   function formatRequestDuration(value) {
     if (!Number.isFinite(value) || value < 0) return "—"
     return value < 1000 ? Math.round(value) + " ms" : (value / 1000).toFixed(1) + " s"
+  }
+
+  function formatRequestTokens(value) {
+    return Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString("zh-CN") : "暂无数据"
+  }
+
+  function getRequestCacheDisplay(entry) {
+    var measured = isObj(entry) && Number.isSafeInteger(entry.cacheReadTokens) && entry.cacheReadTokens >= 0 &&
+      Number.isSafeInteger(entry.cachePromptTokens) && entry.cachePromptTokens >= 0
+    var notReported = isObj(entry) && entry.cacheUnknown === true
+    return {
+      read: measured ? formatRequestTokens(entry.cacheReadTokens) : notReported ? "未报告" : "—",
+      hitRate: measured && entry.cachePromptTokens > 0
+        ? (entry.cacheReadTokens / entry.cachePromptTokens * 100).toFixed(1) + "%"
+        : notReported ? "未报告" : "—",
+    }
   }
 
   function resolvePageView(hash) {
@@ -383,6 +410,30 @@
     var pages = Math.max(1, Math.ceil(rows.length / 10))
     var current = Number.isInteger(page) ? Math.max(0, Math.min(pages - 1, page)) : 0
     return { entries: rows.slice(current * 10, current * 10 + 10), page: current, pages: pages, total: rows.length }
+  }
+
+  function filterDiagnosticEntries(entries, filters) {
+    var options = isObj(filters) ? filters : {}
+    var query = typeof options.search === "string" ? options.search.trim().toLocaleLowerCase() : ""
+    return (Array.isArray(entries) ? entries : []).filter(function (entry) {
+      if (!entry || !isObj(entry.report)) return false
+      var report = entry.report
+      if (options.currentScopeOnly && options.scope !== GLOBAL_SCOPE && report.provider !== options.scope) return false
+      var hasEvent = report.folded || report.sessionKeyRotated || report.compactionDetected || report.historyResetDetected
+      if (options.eventKind === "events" && !hasEvent) return false
+      if (options.eventKind === "errors" && report.failed !== true) return false
+      if (!query) return true
+      var searchable = [entry.timestamp || "", report.provider || "", report.protocol || "", diagnosticEvent(report), JSON.stringify(report)]
+        .join(" ")
+        .toLocaleLowerCase()
+      return searchable.indexOf(query) >= 0
+    })
+  }
+
+  function getDiagnosticSourceEmptyMessage(sourceCount) {
+    if (sourceCount === 0) return "找不到 Magpie 日志文件。若诊断日志已开启，请重启 Magpie 后重新发起请求并刷新。"
+    if (Number.isSafeInteger(sourceCount) && sourceCount > 0) return "已找到 Magpie 日志文件，但尚未读取到本插件的诊断记录。请确认目标渠道已保存诊断日志设置并发起请求。"
+    return "暂无匹配记录。请启用诊断日志并发起请求，或取消筛选后刷新。"
   }
 
   // 供单元测试直接导入纯逻辑函数
@@ -406,9 +457,13 @@
       getDiagnosticGauge: getDiagnosticGauge,
       getDiagnosticTrend: getDiagnosticTrend,
       summarizeRequestMetrics: summarizeRequestMetrics,
+      formatRequestTokens: formatRequestTokens,
+      getRequestCacheDisplay: getRequestCacheDisplay,
       formatRequestDuration: formatRequestDuration,
       resolvePageView: resolvePageView,
       getDiagnosticPage: getDiagnosticPage,
+      filterDiagnosticEntries: filterDiagnosticEntries,
+      getDiagnosticSourceEmptyMessage: getDiagnosticSourceEmptyMessage,
     }
   }
 
@@ -430,7 +485,7 @@
     notice: null,
     view: "dashboardPanel",
     performanceChart: "latency",
-    diagnostics: { entries: [], loaded: false, loading: false, error: null, chartKind: "steps", page: 0, lastUpdated: null },
+    diagnostics: { entries: [], loaded: false, loading: false, error: null, chartKind: "steps", page: 0, lastUpdated: null, sources: null },
     performance: { entries: [], available: false, error: null, truncated: false, stale: false, lastUpdated: null },
   }
 
@@ -1008,6 +1063,7 @@
     var kind = state.diagnostics.chartKind
     var trend = getDiagnosticTrend(state.diagnostics.entries, state.scope, kind)
     var points = trend.points
+    $("diagnosticsChartScope").textContent = "范围：" + (state.scope === GLOBAL_SCOPE ? "全部渠道" : state.scope)
     var unit = kind === "turns" ? "轮" : "步"
     $("diagnosticsChartTurns").setAttribute("aria-pressed", String(kind === "turns"))
     $("diagnosticsChartSteps").setAttribute("aria-pressed", String(kind === "steps"))
@@ -1106,6 +1162,27 @@
     $("requestLatestDuration").textContent = formatRequestDuration(summary.latestMs)
     $("requestAverageDuration").textContent = formatRequestDuration(summary.averageMs)
     $("requestP95Duration").textContent = formatRequestDuration(summary.p95Ms)
+    $("requestCacheReadTokens").textContent = summary.cacheMetricsCount ? formatRequestTokens(summary.cacheReadTokens) : "暂无数据"
+    $("requestCacheHitRate").textContent = summary.cacheHitRate === null ? "—" : summary.cacheHitRate.toFixed(1) + "%"
+    var cacheMeter = $("requestCacheMeter")
+    cacheMeter.hidden = summary.cacheHitRate === null
+    cacheMeter.value = summary.cacheHitRate === null ? 0 : summary.cacheHitRate
+    cacheMeter.setAttribute("aria-valuetext", summary.cacheHitRate === null
+      ? "暂无可计量的缓存命中率"
+      : "缓存命中率 " + summary.cacheHitRate.toFixed(1) + "%，缓存读取 " + formatRequestTokens(summary.cacheReadTokens) + " Token")
+    var cacheNote
+    if (summary.cacheMetricsCount) {
+      cacheNote = "命中率 = 读取缓存 Token ÷（输入 + 读取 + 写入 Token）；基于 " + summary.cacheMetricsCount + " / " + summary.total + " 条可计量请求"
+      if (summary.cacheMetricsCount < summary.total) cacheNote += " · 其余 " + (summary.total - summary.cacheMetricsCount) + " 条未提供或未报告缓存用量，已排除"
+      if (summary.cachePromptTokens === 0) cacheNote += " · 本次提示 Token 总量为 0，暂无法计算百分比"
+    } else if (summary.total && summary.cacheUnknownCount) {
+      cacheNote = "渠道未报告可计量的缓存用量，不能将缺失值误认为 0% 命中。"
+    } else if (summary.total) {
+      cacheNote = "请求记录未包含可用的缓存 Token 字段，暂无法计算命中率。"
+    } else {
+      cacheNote = "暂无请求样本；请求完成后刷新即可查看。"
+    }
+    $("requestCacheNote").textContent = cacheNote
     $("requestLatencyNote").textContent = "最近 " + summary.trend.length + " 次有耗时记录的请求；均值与 P95 按" + (data.truncated ? "当前读取的 " : "全部 ") + summary.durationCount + " 个耗时样本计算（含失败和取消）。"
     var bars = $("requestErrorBars")
     bars.textContent = ""
@@ -1225,6 +1302,32 @@
     $("diagnosticsOverviewGeneration").textContent = overview ? overview.generation : "—"
   }
 
+  function renderDiagnosticsLatest(logs) {
+    var overview = getDiagnosticOverview(latestDiagnosticEntry(logs.entries, state.scope))
+    var scopeLabel = state.scope === GLOBAL_SCOPE ? "全部渠道" : state.scope
+    var panel = $("diagnosticsLatest")
+    panel.dataset.state = logs.error ? overview ? "stale" : "error" : overview ? "ready" : logs.loading ? "loading" : "empty"
+    var event = $("diagnosticsLatestEvent")
+    event.textContent = overview ? overview.folded : logs.loading ? "读取中" : logs.error ? "读取失败" : "暂无记录"
+    if (overview) event.dataset.tone = overview.foldTone
+    else event.removeAttribute("data-tone")
+    $("diagnosticsLatestMeta").textContent = overview
+      ? "范围：" + scopeLabel + " · 记录渠道：" + overview.provider + " · " + overview.protocol + " · " + formatTimestamp(overview.timestamp)
+      : "统计范围：" + scopeLabel
+    $("diagnosticsLatestTurns").textContent = overview ? overview.turns : "—"
+    $("diagnosticsLatestStepsLabel").textContent = overview ? overview.stepLabel : "执行步数"
+    $("diagnosticsLatestSteps").textContent = overview ? overview.steps : "—"
+    $("diagnosticsLatestArchives").textContent = overview ? overview.foldDetails : "—"
+    $("diagnosticsLatestSession").textContent = overview ? overview.sessionKey + " · " + overview.generation : "—"
+    $("diagnosticsLatestNote").textContent = overview
+      ? (logs.error ? "读取失败，仍显示上次成功获取的记录。" : "") + "计数按插件看到的请求体统计；同一渠道有多个会话时显示最近一条。摘要不受下方日志筛选影响。"
+      : logs.loading
+        ? "正在读取当前范围的最近请求…"
+        : logs.error
+          ? "暂时无法读取最近请求摘要，请检查日志连接后刷新。"
+          : "当前范围暂无诊断记录。请开启目标渠道的诊断日志并发起请求。"
+  }
+
   function renderDashboardStatus() {
     var logs = state.diagnostics
     var performance = state.performance
@@ -1244,41 +1347,124 @@
     $("dashboardPerformanceSummary").dataset.stale = String(performance.stale || !!performance.error)
   }
 
+  function renderDiagnosticCacheSummary() {
+    var data = state.performance
+    var summary = summarizeRequestMetrics(data.entries, state.scope)
+    var scopeLabel = state.scope === GLOBAL_SCOPE ? "全部渠道" : state.scope
+    $("diagnosticsCacheScope").textContent = scopeLabel
+    $("diagnosticsCacheReadTokens").textContent = summary.cacheMetricsCount ? formatRequestTokens(summary.cacheReadTokens) : "暂无数据"
+    $("diagnosticsCacheHitRate").textContent = summary.cacheHitRate === null ? "—" : summary.cacheHitRate.toFixed(1) + "%"
+
+    var note
+    if (state.diagnostics.loading) {
+      note = "正在读取 Magpie 已完成请求记录…"
+    } else if (data.error) {
+      note = summary.total ? "用量记录刷新失败，正显示上次成功读取的数据。" : "请求用量读取失败，请到「表现」页刷新数据。"
+    } else if (!data.available) {
+      note = "未找到 Magpie 已完成请求记录，暂时无法统计缓存。"
+    } else if (!summary.total) {
+      note = "当前渠道范围暂无已完成请求。"
+    } else if (summary.cacheMetricsCount) {
+      note = "命中率 = 读取缓存 Token ÷（输入 + 读取 + 写入 Token）；基于 " + summary.cacheMetricsCount + " / " + summary.total + " 条可计量请求。"
+      if (summary.cacheMetricsCount < summary.total) note += " 其余 " + (summary.total - summary.cacheMetricsCount) + " 条未提供或未报告缓存用量，已排除。"
+      if (summary.cachePromptTokens === 0) note += " 本次提示 Token 总量为 0，暂无法计算百分比。"
+    } else if (summary.cacheUnknownCount) {
+      note = "当前范围的渠道未报告缓存用量，无法计算命中率；缺失值不会被算成 0%。"
+    } else {
+      note = "最近请求记录未包含可计算的缓存 Token 字段。"
+    }
+    note += " 缓存来自 Magpie usage.jsonl，按上方渠道范围汇总，不与下方折叠日志逐条配对。"
+    if (data.truncated) note += " 用量样本已截断，只统计最近可读取的记录。"
+    if (data.lastUpdated) note += " 最近读取 " + formatTimestamp(data.lastUpdated) + "。"
+    $("diagnosticsCacheNote").textContent = note
+
+    var rows = summary.rows.slice(0, 10)
+    var details = $("diagnosticsCacheDetails")
+    var listHost = $("diagnosticsCacheRows")
+    details.hidden = rows.length === 0
+    $("diagnosticsCacheDetailsSummary").textContent = "查看最近 " + rows.length + " 条请求缓存明细"
+    listHost.textContent = ""
+    if (!rows.length) return
+
+    var list = document.createElement("ol")
+    list.className = "diagnostics-cache-list"
+    list.setAttribute("aria-label", "最近请求缓存明细")
+    rows.forEach(function (entry) {
+      var item = document.createElement("li")
+      var header = document.createElement("div")
+      header.className = "diagnostics-cache-record-head"
+      var time = document.createElement("time")
+      time.textContent = formatTimestamp(entry.timestamp)
+      if (entry.timestamp) time.dateTime = entry.timestamp
+      var provider = document.createElement("span")
+      provider.textContent = entry.provider === "unknown" ? "渠道未知" : entry.provider
+      header.appendChild(time)
+      header.appendChild(provider)
+
+      var display = getRequestCacheDisplay(entry)
+      var values = document.createElement("dl")
+      values.className = "diagnostics-cache-record-stats"
+      ;[["缓存读取 Token", display.read], ["命中率", display.hitRate]].forEach(function (field) {
+        var group = document.createElement("div")
+        var term = document.createElement("dt")
+        var value = document.createElement("dd")
+        term.textContent = field[0]
+        value.textContent = field[1]
+        group.appendChild(term)
+        group.appendChild(value)
+        values.appendChild(group)
+      })
+      item.appendChild(header)
+      item.appendChild(values)
+      list.appendChild(item)
+    })
+    listHost.appendChild(list)
+  }
+
   function renderDiagnostics() {
     var logs = state.diagnostics
     var list = $("diagnosticsList")
     list.textContent = ""
-    $("refreshDiagnosticsButton").disabled = logs.loading
+    $("refreshDiagnosticsButton").setAttribute("aria-busy", String(logs.loading))
     $("refreshDiagnosticsButton").textContent = logs.loading ? "正在读取…" : "刷新数据"
-    $("refreshPerformanceButton").disabled = logs.loading
+    $("refreshPerformanceButton").setAttribute("aria-busy", String(logs.loading))
     $("refreshPerformanceButton").textContent = logs.loading ? "正在读取…" : "刷新数据"
-    $("refreshLogsButton").disabled = logs.loading
+    $("refreshLogsButton").setAttribute("aria-busy", String(logs.loading))
     $("refreshLogsButton").textContent = logs.loading ? "正在读取…" : "刷新日志"
     $("dashboardPanel").setAttribute("aria-busy", String(logs.loading))
     $("diagnosticsPanel").setAttribute("aria-busy", String(logs.loading))
     var scopeFilter = $("diagnosticsScopeOnly")
     scopeFilter.disabled = state.scope === GLOBAL_SCOPE
     if (scopeFilter.disabled) scopeFilter.checked = false
+    renderDiagnosticsLatest(logs)
     renderDiagnosticOverview(latestDiagnosticEntry(logs.entries, state.scope), logs)
     renderDashboardStatus()
     renderDiagnosticChart()
     renderRequestPerformance()
+    renderDiagnosticCacheSummary()
     renderPerformanceView()
-    var entries = logs.entries.filter(function (entry) {
-      if (!entry || !isObj(entry.report)) return false
-      var report = entry.report
-      if ($("diagnosticsScopeOnly").checked && state.scope !== GLOBAL_SCOPE && report.provider !== state.scope) return false
-      return !$("diagnosticsEventsOnly").checked || report.failed || report.folded || report.sessionKeyRotated || report.compactionDetected || report.historyResetDetected
+    var entries = filterDiagnosticEntries(logs.entries, {
+      currentScopeOnly: scopeFilter.checked,
+      scope: state.scope,
+      eventKind: $("diagnosticsEventFilter").value,
+      search: $("diagnosticsSearch").value,
     })
     var page = getDiagnosticPage(entries, logs.page)
     logs.page = page.page
     $("logsPagination").hidden = page.pages < 2
-    $("previousLogsPage").disabled = page.page === 0
-    $("nextLogsPage").disabled = page.page >= page.pages - 1
+    $("previousLogsPage").setAttribute("aria-disabled", String(page.page === 0))
+    $("nextLogsPage").setAttribute("aria-disabled", String(page.page >= page.pages - 1))
     $("logsPageLabel").textContent = "第 " + (page.page + 1) + " / " + page.pages + " 页"
     var status = logs.loading ? "正在读取诊断记录…" : logs.error
     if (!status && logs.loaded) {
-      status = entries.length ? "共 " + entries.length + " 条 · 每页 10 条 · " + (logs.truncated ? "仅扫描日志文件尾部" : "已读取可用日志") : "暂无匹配记录。请启用诊断日志并发起请求，或取消筛选后刷新。"
+      status = entries.length
+        ? "匹配 " + entries.length + " 条（已载入 " + logs.entries.length + " 条）· 每页 10 条 · " + (logs.truncated ? "仅扫描日志文件尾部" : "已读取可用日志")
+        : logs.entries.length === 0
+          ? getDiagnosticSourceEmptyMessage(logs.sources)
+          : "没有符合当前搜索和筛选条件的记录。请清除筛选或更改关键词。"
+    }
+    if (logs.lastUpdated && !logs.loading) {
+      status += (logs.error ? " · 上次成功读取 " : " · 最后成功读取 ") + formatTimestamp(logs.lastUpdated)
     }
     $("diagnosticsStatus").textContent = status || "点击「刷新数据」读取最近记录。"
     if (logs.error) $("diagnosticsStatus").dataset.tone = "error"
@@ -1331,8 +1517,21 @@
       var raw = document.createElement("pre")
       raw.className = "json-box"
       raw.textContent = JSON.stringify(report, null, 2)
+      raw.tabIndex = 0
+      raw.setAttribute("role", "region")
+      raw.setAttribute("aria-label", "原始诊断 JSON")
+      var rawDetails = document.createElement("details")
+      rawDetails.className = "diagnostic-raw"
+      var rawSummary = document.createElement("summary")
+      rawSummary.textContent = "查看原始诊断 JSON"
+      var rawNote = document.createElement("p")
+      rawNote.className = "hint"
+      rawNote.textContent = "显示完整诊断记录字段；常用计数已在上方用中文整理。"
+      rawDetails.appendChild(rawSummary)
+      rawDetails.appendChild(rawNote)
+      rawDetails.appendChild(raw)
       body.appendChild(metrics)
-      body.appendChild(raw)
+      body.appendChild(rawDetails)
       details.appendChild(summary)
       details.appendChild(body)
       item.appendChild(details)
@@ -1362,6 +1561,7 @@
       state.diagnostics.entries = result.entries.slice(0, 200)
       state.diagnostics.page = 0
       state.diagnostics.truncated = result.truncated
+      state.diagnostics.sources = Number.isSafeInteger(result.sources) && result.sources >= 0 ? result.sources : null
       state.diagnostics.loaded = true
       state.diagnostics.error = typeof result.diagnosticError === "string" ? result.diagnosticError : null
       if (!state.diagnostics.error) state.diagnostics.lastUpdated = new Date().toISOString()
@@ -1518,11 +1718,27 @@
     $("refreshDiagnosticsButton").addEventListener("click", refreshDiagnostics)
     $("refreshPerformanceButton").addEventListener("click", refreshDiagnostics)
     $("refreshLogsButton").addEventListener("click", refreshDiagnostics)
-    ;["diagnosticsScopeOnly", "diagnosticsEventsOnly"].forEach(function (id) {
+    ;["diagnosticsScopeOnly", "diagnosticsEventFilter"].forEach(function (id) {
       $(id).addEventListener("change", function () { state.diagnostics.page = 0; renderDiagnostics() })
     })
-    $("previousLogsPage").addEventListener("click", function () { state.diagnostics.page--; renderDiagnostics() })
-    $("nextLogsPage").addEventListener("click", function () { state.diagnostics.page++; renderDiagnostics() })
+    $("diagnosticsSearch").addEventListener("input", function () { state.diagnostics.page = 0; renderDiagnostics() })
+    $("clearDiagnosticsFilters").addEventListener("click", function () {
+      $("diagnosticsSearch").value = ""
+      $("diagnosticsEventFilter").value = "all"
+      $("diagnosticsScopeOnly").checked = false
+      state.diagnostics.page = 0
+      renderDiagnostics()
+    })
+    $("previousLogsPage").addEventListener("click", function () {
+      if (this.getAttribute("aria-disabled") === "true") return
+      state.diagnostics.page--
+      renderDiagnostics()
+    })
+    $("nextLogsPage").addEventListener("click", function () {
+      if (this.getAttribute("aria-disabled") === "true") return
+      state.diagnostics.page++
+      renderDiagnostics()
+    })
     $("showLatencyChart").addEventListener("click", function () { state.performanceChart = "latency"; renderPerformanceView() })
     $("showErrorsChart").addEventListener("click", function () { state.performanceChart = "errors"; renderPerformanceView() })
     $("diagnosticsChartTurns").addEventListener("click", function () {
