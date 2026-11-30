@@ -363,6 +363,15 @@ test("日志每页最多十条，筛选减少样本时页码收敛，空态不�
   assert.equal(logic.getDiagnosticPage([], 1).entries.length, 0)
 })
 
+test("后台服务健康检查只认可本插件服务的健康响应", () => {
+  const logic = loadPageLogic()
+  assert.equal(logic.isPageServiceHealthy(true, { service: "magpie-session-rollover", version: 1 }), true)
+  assert.equal(logic.isPageServiceHealthy(false, { service: "magpie-session-rollover", version: 1 }), false)
+  assert.equal(logic.isPageServiceHealthy(true, { service: "other", version: 1 }), false)
+  assert.equal(logic.isPageServiceHealthy(true, { service: "magpie-session-rollover", version: 2 }), false)
+  assert.equal(logic.isPageServiceHealthy(true, null), false)
+})
+
 test("日志筛选组合支持渠道、事件、异常和大小写不敏感搜索", () => {
   const logic = loadPageLogic()
   const entries = [
@@ -454,6 +463,9 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   assert.ok(html.includes('id="diagnosticsOverviewSteps"'), "概览应显示折叠前后步数")
   assert.ok(html.includes('id="diagnosticsOverviewFoldDetails"'), "概览应显示整轮与轮内档案块数")
   assert.ok(html.includes('id="diagnosticsLatest"'), "日志页应显示当前范围最近一次请求摘要")
+  assert.ok(html.includes('id="serviceHealth"'), "页面应显示后台服务健康状态")
+  assert.ok(html.includes('id="serviceHealthLabel"'), "服务健康指示应有可读状态文字")
+  assert.ok(html.includes('id="wakeServiceButton"'), "本地服务页面应提供唤醒按钮")
   assert.ok(html.includes('id="diagnosticsLatestTurns"'), "日志页摘要应展示可见轮数")
   assert.ok(html.includes('id="diagnosticsLatestArchives"'), "日志页摘要应展示档案块数量")
   assert.ok(html.includes('id="diagnosticsChartScope"'), "趋势图应标明作用渠道范围")
@@ -479,6 +491,11 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   assert.ok(css.includes(".meter-track > span"), "水位预览的刻度变化应有连续反馈")
   assert.ok(app.includes('setAttribute("aria-busy", "true")'), "保存状态应传达给辅助技术")
   assert.ok(app.includes('rawDetails.className = "diagnostic-raw"'), "原始 JSON 应放入单独折叠区")
+  assert.ok(app.includes('new URL("health", location.href)'), "健康检查应通过页面服务相对路径访问")
+  assert.ok(app.includes('new URL(".", location.href)'), "唤醒动作应请求 Magpie 服务根路径以启动插件宿主")
+  assert.ok(app.includes('method: "HEAD"'), "唤醒请求应用 HEAD 避免下载页面正文")
+  assert.ok(app.includes('mode: "no-cors"'), "唤醒请求不读取跨域页面内容")
+  assert.ok(app.includes('document.visibilityState === "visible"'), "页面隐藏时应暂停健康轮询")
   assert.ok(app.includes("if (logs.lastUpdated && !logs.loading)"), "日志状态应显示最近成功读取时间")
   assert.ok(app.includes('setAttribute("aria-disabled", String(page.page === 0))'), "分页应保留焦点并用 aria-disabled 表示边界")
   assert.ok(!app.includes('refreshLogsButton").disabled = logs.loading'), "刷新期间不应禁用并移走当前焦点")

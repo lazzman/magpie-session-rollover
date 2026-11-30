@@ -412,6 +412,11 @@
     return { entries: rows.slice(current * 10, current * 10 + 10), page: current, pages: pages, total: rows.length }
   }
 
+  function isPageServiceHealthy(responseOk, payload) {
+    return responseOk === true && isObj(payload) &&
+      payload.service === "magpie-session-rollover" && payload.version === 1
+  }
+
   function filterDiagnosticEntries(entries, filters) {
     var options = isObj(filters) ? filters : {}
     var query = typeof options.search === "string" ? options.search.trim().toLocaleLowerCase() : ""
@@ -462,6 +467,7 @@
       formatRequestDuration: formatRequestDuration,
       resolvePageView: resolvePageView,
       getDiagnosticPage: getDiagnosticPage,
+      isPageServiceHealthy: isPageServiceHealthy,
       filterDiagnosticEntries: filterDiagnosticEntries,
       getDiagnosticSourceEmptyMessage: getDiagnosticSourceEmptyMessage,
     }
@@ -487,6 +493,103 @@
     performanceChart: "latency",
     diagnostics: { entries: [], loaded: false, loading: false, error: null, chartKind: "steps", page: 0, lastUpdated: null, sources: null },
     performance: { entries: [], available: false, error: null, truncated: false, stale: false, lastUpdated: null },
+    serviceHealth: { status: "checking", pending: null, pollingStarted: false, waking: false },
+  }
+
+  function renderPageServiceHealth() {
+    var labels = {
+      checking: "检查后台服务",
+      healthy: "后台服务正常",
+      offline: "后台服务未连接",
+    }
+    var health = state.serviceHealth
+    var badge = $("serviceHealth")
+    var label = $("serviceHealthLabel")
+    var wakeButton = $("wakeServiceButton")
+    badge.dataset.state = health.status
+    if (health.waking) badge.dataset.state = "checking"
+    var labelText = health.waking ? "正在唤醒后台服务" : labels[health.status]
+    if (label.textContent !== labelText) label.textContent = labelText
+    wakeButton.hidden = !document.querySelector('meta[name="session-rollover-service"]') || (health.status !== "offline" && !health.waking)
+    wakeButton.textContent = health.waking ? "正在唤醒…" : "唤醒服务"
+    wakeButton.setAttribute("aria-busy", String(health.waking))
+  }
+
+  function setPageServiceHealth(status) {
+    state.serviceHealth.status = status
+    renderPageServiceHealth()
+  }
+
+  function checkPageService(timeoutMs) {
+    var health = state.serviceHealth
+    if (health.pending) return health.pending
+    var controller = new AbortController()
+    var timer = setTimeout(function () { controller.abort() }, timeoutMs || 2500)
+    health.pending = (async function () {
+      try {
+        var response = await fetch(new URL("health", location.href), {
+          cache: "no-store",
+          signal: controller.signal,
+        })
+        var payload = response.ok ? await response.json() : null
+        setPageServiceHealth(isPageServiceHealthy(response.ok, payload) ? "healthy" : "offline")
+      } catch {
+        setPageServiceHealth("offline")
+      } finally {
+        clearTimeout(timer)
+        health.pending = null
+      }
+      return health.status === "healthy"
+    })()
+    return health.pending
+  }
+
+  function startPageServiceHealthPolling() {
+    var health = state.serviceHealth
+    if (health.pollingStarted) return
+    health.pollingStarted = true
+    globalThis.setInterval(function () {
+      if (document.visibilityState === "visible" && !health.waking) checkPageService()
+    }, 30000)
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible" && !health.waking) checkPageService()
+    })
+  }
+
+  async function wakePageService() {
+    var health = state.serviceHealth
+    if (health.waking || state.diagnostics.loading) return
+    health.waking = true
+    health.status = "checking"
+    renderPageServiceHealth()
+    var controller = new AbortController()
+    var timer = setTimeout(function () { controller.abort() }, 9000)
+    try {
+      try {
+        await fetch(new URL(".", location.href), {
+          cache: "no-store",
+          method: "HEAD",
+          mode: "no-cors",
+          signal: controller.signal,
+        })
+      } catch {}
+      for (var attempt = 0; attempt < 6; attempt++) {
+        if (await checkPageService(1500)) {
+          health.waking = false
+          renderPageServiceHealth()
+          await refreshDiagnostics()
+          return
+        }
+        if (attempt < 5) await new Promise(function (resolve) { setTimeout(resolve, 500) })
+      }
+      state.diagnostics.error = "未能唤醒后台服务。请重新打开插件页，或重启 Magpie 后重试。"
+      state.performance.stale = state.performance.available
+    } finally {
+      clearTimeout(timer)
+      health.waking = false
+      renderPageServiceHealth()
+      renderDiagnostics()
+    }
   }
 
   function applyTheme(theme) {
@@ -1543,6 +1646,7 @@
     if (state.diagnostics.loading) return
     var token = document.querySelector('meta[name="session-rollover-token"]')
     if (!token) {
+      setPageServiceHealth("offline")
       state.diagnostics.error = globalThis.sessionRolloverServiceError || "日志服务未连接。请在 Magpie 中重新打开插件页；若刚升级插件，请重新启用后再试。配置功能仍可正常使用。"
       state.performance.stale = state.performance.available
       renderDiagnostics()
@@ -1554,6 +1658,9 @@
     var controller = new AbortController()
     var timer = setTimeout(function () { controller.abort() }, 8000)
     try {
+      if (!(await checkPageService())) {
+        throw new Error("后台数据服务未连接。重新打开插件页可尝试唤醒服务。")
+      }
       var response = await fetch(new URL("api/diagnostics", location.href), { headers: { "X-Session-Rollover-Read": token.content }, signal: controller.signal })
       if (!response.ok) throw new Error("日志服务返回 " + response.status + "，请重试或重新打开插件页。")
       var result = await response.json()
@@ -1718,6 +1825,7 @@
     $("refreshDiagnosticsButton").addEventListener("click", refreshDiagnostics)
     $("refreshPerformanceButton").addEventListener("click", refreshDiagnostics)
     $("refreshLogsButton").addEventListener("click", refreshDiagnostics)
+    $("wakeServiceButton").addEventListener("click", wakePageService)
     ;["diagnosticsScopeOnly", "diagnosticsEventFilter"].forEach(function (id) {
       $(id).addEventListener("change", function () { state.diagnostics.page = 0; renderDiagnostics() })
     })
@@ -1834,6 +1942,7 @@
   async function boot() {
     bindEvents()
     navigatePage()
+    renderPageServiceHealth()
     try {
       if (globalThis.magpie && globalThis.magpie.ready) {
         var theme = await globalThis.magpie.ready
@@ -1844,6 +1953,7 @@
       }
       await loadAll()
       await refreshDiagnostics()
+      startPageServiceHealthPolling()
     } catch (error) {
       showBanner("初始化失败：" + (error && error.message ? error.message : String(error)), "error")
     }

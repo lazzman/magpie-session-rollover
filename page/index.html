@@ -16,6 +16,11 @@
           <p class="subtitle">突破渠道的对话轮数和 AI 连续执行次数上限 · 平时原样发送，快到上限时自动打包旧历史 · 不改动客户端聊天记录</p>
         </div>
         <div class="header-actions">
+          <span class="service-health" id="serviceHealth" data-state="checking" role="status" aria-live="polite">
+            <span class="service-health-dot" aria-hidden="true"></span>
+            <span id="serviceHealthLabel">检查后台服务</span>
+          </span>
+          <button type="button" class="btn" id="wakeServiceButton" hidden>唤醒服务</button>
           <button type="button" class="btn" id="reloadButton">重新加载</button>
           <button type="button" class="btn btn-primary" id="saveTopButton" disabled>保存配置</button>
         </div>

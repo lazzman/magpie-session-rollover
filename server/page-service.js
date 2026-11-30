@@ -31,7 +31,11 @@ export async function startPageService({ port = 3491, readLogs = readDiagnosticL
     if (caller && caller !== "null" && caller !== origin && caller !== "http://localhost:" + server.address().port) return json(response, 403, { error: "禁止跨站读取。" })
     let url
     try { url = new URL(request.url, origin) } catch { return json(response, 400, { error: "请求地址无效。" }) }
-    if (url.pathname === "/health" && request.method === "GET") return json(response, 200, { service: "magpie-session-rollover", version: 1 })
+    if (url.pathname === "/health" && request.method === "GET") {
+      response.setHeader("Access-Control-Allow-Origin", caller || origin)
+      response.setHeader("Vary", "Origin")
+      return json(response, 200, { service: "magpie-session-rollover", version: 1 })
+    }
     if (url.pathname === "/api/diagnostics") {
       response.setHeader("Access-Control-Allow-Origin", caller || origin)
       response.setHeader("Vary", "Origin")

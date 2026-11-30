@@ -92,8 +92,42 @@ body {
 
 .header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.service-health {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: color 160ms ease-out, border-color 160ms ease-out;
+}
+
+.service-health-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.service-health[data-state="healthy"] {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 35%, var(--border));
+}
+
+.service-health[data-state="offline"] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
 }
 
 .banner {
@@ -1824,8 +1858,9 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 @media (max-width: 599px) {
   .page-body { padding-top: 16px; }
   .page-header { padding-bottom: 12px; gap: 10px; }
+  .header-actions { width: 100%; justify-content: flex-start; }
   .header-copy .subtitle { font-size: 12px; }
-  .header-actions:has(#reloadButton[hidden]):has(#saveTopButton[hidden]) { display: none; }
+  .header-actions:has(#serviceHealth[hidden]):has(#reloadButton[hidden]):has(#saveTopButton[hidden]) { display: none; }
   .scope-panel { padding-bottom: 12px; }
   .settings-panel .config-section { padding-block: 12px; }
   .diagnostics-filter-controls { grid-template-columns: minmax(0, 1fr); }
