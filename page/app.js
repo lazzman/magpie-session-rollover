@@ -417,6 +417,62 @@
       payload.service === "magpie-session-rollover" && payload.version === 1
   }
 
+  function withTimeout(promise, timeoutMs, onTimeout) {
+    var timer
+    var timeout = new Promise(function (resolve) {
+      timer = setTimeout(function () {
+        try {
+          if (typeof onTimeout === "function") onTimeout()
+        } finally {
+          resolve({ timedOut: true, value: false })
+        }
+      }, timeoutMs)
+    })
+    var settled = Promise.resolve(promise).then(
+      function (value) { return { timedOut: false, value: value } },
+      function () { return { timedOut: false, value: false } },
+    )
+    return Promise.race([settled, timeout]).finally(function () { clearTimeout(timer) })
+  }
+
+  function resolvePageServiceRoot(pageUrl, configuredService, isServicePage) {
+    try {
+      if (isServicePage) return new URL(".", pageUrl).href
+      if (typeof configuredService === "string" && configuredService.trim()) {
+        var bridgeUrl = new URL(pageUrl)
+        return new URL(".", new URL("index.html", new URL(configuredService, bridgeUrl))).href
+      }
+      var page = new URL(pageUrl)
+      var host = page.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+      if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\./.test(host)) {
+        return "http://127.0.0.1:3491/"
+      }
+    } catch {}
+    return null
+  }
+
+  function resolvePageServiceWakeUrl(pageUrl, configuredService, isServicePage) {
+    if (isServicePage || (typeof configuredService === "string" && configuredService.trim())) {
+      return resolvePageServiceRoot(pageUrl, configuredService, isServicePage)
+    }
+    try {
+      return new URL(pageUrl).href
+    } catch {
+      return null
+    }
+  }
+
+  function resolvePageServiceTarget(root) {
+    if (typeof root !== "string" || !root.trim()) return null
+    try {
+      var target = new URL("index.html", root)
+      if (target.protocol !== "http:" && target.protocol !== "https:") return null
+      return target.href
+    } catch {
+      return null
+    }
+  }
+
   function filterDiagnosticEntries(entries, filters) {
     var options = isObj(filters) ? filters : {}
     var query = typeof options.search === "string" ? options.search.trim().toLocaleLowerCase() : ""
@@ -468,6 +524,10 @@
       resolvePageView: resolvePageView,
       getDiagnosticPage: getDiagnosticPage,
       isPageServiceHealthy: isPageServiceHealthy,
+      withTimeout: withTimeout,
+      resolvePageServiceRoot: resolvePageServiceRoot,
+      resolvePageServiceWakeUrl: resolvePageServiceWakeUrl,
+      resolvePageServiceTarget: resolvePageServiceTarget,
       filterDiagnosticEntries: filterDiagnosticEntries,
       getDiagnosticSourceEmptyMessage: getDiagnosticSourceEmptyMessage,
     }
@@ -510,7 +570,7 @@
     if (health.waking) badge.dataset.state = "checking"
     var labelText = health.waking ? "正在唤醒后台服务" : labels[health.status]
     if (label.textContent !== labelText) label.textContent = labelText
-    wakeButton.hidden = !document.querySelector('meta[name="session-rollover-service"]') || (health.status !== "offline" && !health.waking)
+    wakeButton.hidden = health.status !== "offline" && !health.waking
     wakeButton.textContent = health.waking ? "正在唤醒…" : "唤醒服务"
     wakeButton.setAttribute("aria-busy", String(health.waking))
   }
@@ -523,25 +583,44 @@
   function checkPageService(timeoutMs) {
     var health = state.serviceHealth
     if (health.pending) return health.pending
-    var controller = new AbortController()
-    var timer = setTimeout(function () { controller.abort() }, timeoutMs || 2500)
-    health.pending = (async function () {
+    var pageUrl = location.href
+    var configuredService = globalThis.magpie && globalThis.magpie.service
+    var isServicePage = Boolean(document.querySelector('meta[name="session-rollover-service"]'))
+    var root = resolvePageServiceRoot(
+      pageUrl,
+      configuredService,
+      isServicePage,
+    )
+    var wakeUrl = resolvePageServiceWakeUrl(pageUrl, configuredService, isServicePage)
+    if (!root || !wakeUrl) {
+      setPageServiceHealth("offline")
+      return Promise.resolve(false)
+    }
+    var controller = typeof AbortController === "function" ? new AbortController() : null
+    var request = (async function () {
       try {
-        var response = await fetch(new URL("health", location.href), {
+        var requestOptions = {
           cache: "no-store",
-          signal: controller.signal,
-        })
+        }
+        if (controller) requestOptions.signal = controller.signal
+        var response = await fetch(new URL("health", root), requestOptions)
         var payload = response.ok ? await response.json() : null
-        setPageServiceHealth(isPageServiceHealthy(response.ok, payload) ? "healthy" : "offline")
+        return isPageServiceHealthy(response.ok, payload)
       } catch {
-        setPageServiceHealth("offline")
-      } finally {
-        clearTimeout(timer)
-        health.pending = null
+        return false
       }
-      return health.status === "healthy"
     })()
-    return health.pending
+    var pending = withTimeout(request, timeoutMs || 2500, function () {
+        if (controller) controller.abort()
+        setPageServiceHealth("offline")
+    }).then(function (result) {
+      if (!result.timedOut) setPageServiceHealth(result.value ? "healthy" : "offline")
+      return result.value
+    }).finally(function () {
+      if (health.pending === pending) health.pending = null
+    })
+    health.pending = pending
+    return pending
   }
 
   function startPageServiceHealthPolling() {
@@ -559,20 +638,58 @@
   async function wakePageService() {
     var health = state.serviceHealth
     if (health.waking || state.diagnostics.loading) return
+    var pageUrl = location.href
+    var configuredService = globalThis.magpie && globalThis.magpie.service
+    var isServicePage = Boolean(document.querySelector('meta[name="session-rollover-service"]'))
+    var root = resolvePageServiceRoot(
+      pageUrl,
+      configuredService,
+      isServicePage,
+    )
+    var wakeUrl = resolvePageServiceWakeUrl(pageUrl, configuredService, isServicePage)
+    if (!root || !wakeUrl) {
+      state.diagnostics.error = "当前 Magpie 页面没有提供后台服务唤醒地址。请关闭并重新打开插件页。"
+      renderDiagnostics()
+      return
+    }
+    if (!isServicePage && state.dirty) {
+      state.diagnostics.error = "当前有未保存的配置草稿，请先保存或放弃草稿后再唤醒后台服务。"
+      renderDiagnostics()
+      return
+    }
     health.waking = true
     health.status = "checking"
     renderPageServiceHealth()
-    var controller = new AbortController()
-    var timer = setTimeout(function () { controller.abort() }, 9000)
+    var controller = typeof AbortController === "function" ? new AbortController() : null
+    var timer = setTimeout(function () { if (controller) controller.abort() }, 9000)
     try {
       try {
-        await fetch(new URL(".", location.href), {
+        await fetch(wakeUrl, {
           cache: "no-store",
           method: "HEAD",
           mode: "no-cors",
-          signal: controller.signal,
+          signal: controller ? controller.signal : undefined,
         })
       } catch {}
+      if (!isServicePage) {
+        var serviceTarget = resolvePageServiceTarget(root)
+        if (serviceTarget) {
+          var navigated = await new Promise(function (resolve) {
+            var navTimer = setTimeout(function () { resolve(false) }, 5000)
+            try {
+              location.replace(serviceTarget)
+            } catch {
+              clearTimeout(navTimer)
+              resolve(false)
+            }
+          })
+          if (!navigated) {
+            state.diagnostics.error = "后台服务页面跳转超时。请确认后台服务已恢复后重试，或重新打开插件页。"
+            state.performance.stale = state.performance.available
+          }
+          return
+        }
+      }
       for (var attempt = 0; attempt < 6; attempt++) {
         if (await checkPageService(1500)) {
           health.waking = false
@@ -587,6 +704,7 @@
     } finally {
       clearTimeout(timer)
       health.waking = false
+      if (health.status === "checking") health.status = "offline"
       renderPageServiceHealth()
       renderDiagnostics()
     }
@@ -1662,6 +1780,11 @@
         throw new Error("后台数据服务未连接。重新打开插件页可尝试唤醒服务。")
       }
       var response = await fetch(new URL("api/diagnostics", location.href), { headers: { "X-Session-Rollover-Read": token.content }, signal: controller.signal })
+      if (response.status === 403 && !state.dirty && !state.diagnostics.reloadingForToken) {
+        state.diagnostics.reloadingForToken = true
+        location.reload()
+        return
+      }
       if (!response.ok) throw new Error("日志服务返回 " + response.status + "，请重试或重新打开插件页。")
       var result = await response.json()
       if (!isObj(result) || !Array.isArray(result.entries)) throw new Error("日志数据格式不正确，请重新打开插件页。")
@@ -1943,6 +2066,8 @@
     bindEvents()
     navigatePage()
     renderPageServiceHealth()
+    checkPageService()
+    startPageServiceHealthPolling()
     try {
       if (globalThis.magpie && globalThis.magpie.ready) {
         var theme = await globalThis.magpie.ready
@@ -1953,7 +2078,6 @@
       }
       await loadAll()
       await refreshDiagnostics()
-      startPageServiceHealthPolling()
     } catch (error) {
       showBanner("初始化失败：" + (error && error.message ? error.message : String(error)), "error")
     }

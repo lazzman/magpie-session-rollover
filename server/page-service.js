@@ -59,18 +59,20 @@ export async function startPageService({ port = 3491, readLogs = readDiagnosticL
         return json(response, 200, await pendingRead)
       } catch { return json(response, 503, { error: "日志读取失败，请检查 Magpie 日志文件的访问权限。" }) }
     }
-    if (request.method !== "GET") return json(response, 405, { error: "页面服务仅允许读取。" })
+    if (request.method !== "GET" && request.method !== "HEAD") return json(response, 405, { error: "页面服务仅允许读取。" })
     try {
       if (url.pathname === "/" || url.pathname === "/index.html") {
         const source = await readFile(new URL("index.html", pageRoot), "utf8")
         const html = source.replace('<script src="_magpie/bridge.js"></script>', '<meta name="session-rollover-service" content="1"><meta name="session-rollover-token" content="' + token + '">')
         response.setHeader("Content-Type", "text/html; charset=utf-8")
         response.setHeader("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'self' " + origin + "; style-src 'self' " + origin + " 'unsafe-inline'; connect-src 'self' " + origin + "; img-src 'self' " + origin + "; font-src 'self' " + origin)
+        if (request.method === "HEAD") return response.end()
         return response.end(html)
       }
       const asset = assets.get(url.pathname)
       if (!asset) return json(response, 404, { error: "资源不存在。" })
       response.setHeader("Content-Type", asset[1])
+      if (request.method === "HEAD") return response.end()
       response.end(await readFile(new URL(asset[0], pageRoot)))
     } catch { json(response, 500, { error: "页面暂时不可用。" }) }
   })
@@ -79,4 +81,180 @@ export async function startPageService({ port = 3491, readLogs = readDiagnosticL
     server.listen(port, "127.0.0.1", () => { server.removeListener("error", reject); resolve() })
   })
   return server
+}
+
+function isAddrInUseError(error) {
+  return error?.code === "EADDRINUSE" || /EADDRINUSE|port\s+\d+\s+in use|address already in use/i.test(String(error?.message || ""))
+}
+
+export async function probePageServiceHealth(port = 3491, timeoutMs = 1000) {
+  try {
+    const response = await fetch("http://127.0.0.1:" + port + "/health", {
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    let health = null
+    try { health = await response.json() } catch {}
+    return {
+      ok: response.ok && health?.service === "magpie-session-rollover" && health?.version === 1,
+      reachable: true,
+    }
+  } catch {
+    return { ok: false, reachable: false }
+  }
+}
+
+export function createPageServiceManager({
+  port = 3491,
+  start = startPageService,
+  probe = probePageServiceHealth,
+  retryDelaysMs = [150, 400, 900],
+  takeoverDelaysMs = [300, 800, 2000, 5000],
+  watchdogMs = 10000,
+} = {}) {
+  let server = null
+  let deferred = false
+  let pending = null
+  let takeoverInFlight = false
+  let closed = false
+  let lifecycleHooked = false
+  const retryTimers = new Set()
+  let watchdog = null
+
+  function clearBackgroundTimers() {
+    for (const timer of retryTimers) clearTimeout(timer)
+    retryTimers.clear()
+    if (watchdog) {
+      clearInterval(watchdog)
+      watchdog = null
+    }
+  }
+
+  function closeServer() {
+    const owned = server
+    server = null
+    if (!owned) return
+    try { owned.closeAllConnections?.() } catch {}
+    try { owned.close() } catch {}
+  }
+
+  function onProcessExit() {
+    closed = true
+    clearBackgroundTimers()
+    closeServer()
+  }
+
+  function attachLifecycle() {
+    if (lifecycleHooked) return
+    lifecycleHooked = true
+    process.once("exit", onProcessExit)
+  }
+
+  function detachLifecycle() {
+    if (!lifecycleHooked) return
+    lifecycleHooked = false
+    process.removeListener("exit", onProcessExit)
+  }
+
+  async function tryTakeover() {
+    if (closed || server || takeoverInFlight) return Boolean(server)
+    takeoverInFlight = true
+    try {
+      const startedServer = await start({ port })
+      if (closed) {
+        try { startedServer.closeAllConnections?.() } catch {}
+        try { startedServer.close() } catch {}
+        return false
+      }
+      server = startedServer
+      deferred = false
+      clearBackgroundTimers()
+      attachLifecycle()
+      return true
+    } catch {
+      return false
+    } finally {
+      takeoverInFlight = false
+    }
+  }
+
+  function scheduleTakeover() {
+    if (closed || server) return
+    clearBackgroundTimers()
+    for (const delay of takeoverDelaysMs) {
+      const timer = setTimeout(() => {
+        retryTimers.delete(timer)
+        tryTakeover().catch(() => {})
+      }, delay)
+      timer.unref?.()
+      retryTimers.add(timer)
+    }
+    if (watchdogMs > 0) {
+      watchdog = setInterval(() => {
+        if (closed || server) {
+          clearBackgroundTimers()
+          return
+        }
+        tryTakeover().catch(() => {})
+      }, watchdogMs)
+      watchdog.unref?.()
+    }
+  }
+
+  async function startWithHandover() {
+    let lastError
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      if (closed) return null
+      try {
+        const startedServer = await start({ port })
+        if (closed) {
+          try { startedServer.closeAllConnections?.() } catch {}
+          try { startedServer.close() } catch {}
+          return null
+        }
+        server = startedServer
+        deferred = false
+        clearBackgroundTimers()
+        attachLifecycle()
+        return server
+      } catch (error) {
+        lastError = error
+        if (!isAddrInUseError(error)) throw error
+        const health = await probe(port)
+        if (health.ok) {
+          deferred = true
+          scheduleTakeover()
+          return null
+        }
+        if (health.reachable) throw error
+        if (attempt < retryDelaysMs.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]))
+        }
+      }
+    }
+    throw lastError
+  }
+
+  return {
+    async ensureStarted() {
+      if (server) return server
+      if (deferred) {
+        tryTakeover().catch(() => {})
+        return null
+      }
+      if (!pending) {
+        pending = startWithHandover().finally(() => { pending = null })
+      }
+      return pending
+    },
+    get server() { return server },
+    get deferred() { return deferred },
+    stop() {
+      closed = true
+      deferred = false
+      clearBackgroundTimers()
+      detachLifecycle()
+      closeServer()
+    },
+  }
 }

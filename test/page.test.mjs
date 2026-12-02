@@ -10,7 +10,7 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function loadPageLogic() {
   const src = fs.readFileSync(path.join(rootDir, "page/app.js"), "utf8")
-  const sandbox = { globalThis: {}, console }
+  const sandbox = { globalThis: {}, console, URL, setTimeout, clearTimeout }
   vm.runInNewContext(src, sandbox)
   return sandbox.globalThis.SessionRolloverPageLogic
 }
@@ -370,6 +370,34 @@ test("后台服务健康检查只认可本插件服务的健康响应", () => {
   assert.equal(logic.isPageServiceHealthy(true, { service: "other", version: 1 }), false)
   assert.equal(logic.isPageServiceHealthy(true, { service: "magpie-session-rollover", version: 2 }), false)
   assert.equal(logic.isPageServiceHealthy(true, null), false)
+  assert.equal(logic.resolvePageServiceRoot("http://127.0.0.1:3491/index.html", null, true), "http://127.0.0.1:3491/")
+  assert.equal(logic.resolvePageServiceRoot("http://[::1]:3491/index.html", null, false), "http://127.0.0.1:3491/")
+  assert.equal(logic.resolvePageServiceRoot("http://1270.0.1:3491/index.html", null, false), null)
+  assert.equal(
+    logic.resolvePageServiceRoot("http://magpie.local/plugin/page.html", "http://magpie.local/proxy/service/", false),
+    "http://magpie.local/proxy/service/",
+  )
+  assert.equal(logic.resolvePageServiceRoot("https://magpie.example/plugin/page.html", null, false), null)
+  assert.equal(
+    logic.resolvePageServiceWakeUrl("http://magpie.local/plugin/page.html", null, false),
+    "http://magpie.local/plugin/page.html",
+  )
+  assert.equal(
+    logic.resolvePageServiceWakeUrl("http://magpie.local/plugin/page.html", "http://magpie.local/proxy/service/", false),
+    "http://magpie.local/proxy/service/",
+  )
+  assert.equal(logic.resolvePageServiceTarget("http://127.0.0.1:3491/"), "http://127.0.0.1:3491/index.html")
+  assert.equal(logic.resolvePageServiceTarget("https://magpie.example/proxy/service/"), "https://magpie.example/proxy/service/index.html")
+  assert.equal(logic.resolvePageServiceTarget("javascript:alert(1)"), null)
+  assert.equal(logic.resolvePageServiceTarget(null), null)
+})
+
+test("健康检查的挂起请求触发超时并明确返回离线状态", async () => {
+  const logic = loadPageLogic()
+  let expired = false
+  const result = await logic.withTimeout(new Promise(() => {}), 5, () => { expired = true })
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { timedOut: true, value: false })
+  assert.equal(expired, true)
 })
 
 test("日志筛选组合支持渠道、事件、异常和大小写不敏感搜索", () => {
@@ -491,11 +519,13 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   assert.ok(css.includes(".meter-track > span"), "水位预览的刻度变化应有连续反馈")
   assert.ok(app.includes('setAttribute("aria-busy", "true")'), "保存状态应传达给辅助技术")
   assert.ok(app.includes('rawDetails.className = "diagnostic-raw"'), "原始 JSON 应放入单独折叠区")
-  assert.ok(app.includes('new URL("health", location.href)'), "健康检查应通过页面服务相对路径访问")
-  assert.ok(app.includes('new URL(".", location.href)'), "唤醒动作应请求 Magpie 服务根路径以启动插件宿主")
+  assert.ok(app.includes('new URL("health", root)'), "健康检查应使用解析后的后台服务根路径")
+  assert.ok(app.includes("var wakeUrl = resolvePageServiceWakeUrl(pageUrl, configuredService, isServicePage)"), "唤醒请求必须从当前 Magpie 页面或服务地址解析")
+  assert.ok(app.includes('fetch(wakeUrl, {'), "唤醒动作应请求 Magpie 页面入口或服务根路径以启动插件宿主")
   assert.ok(app.includes('method: "HEAD"'), "唤醒请求应用 HEAD 避免下载页面正文")
   assert.ok(app.includes('mode: "no-cors"'), "唤醒请求不读取跨域页面内容")
   assert.ok(app.includes('document.visibilityState === "visible"'), "页面隐藏时应暂停健康轮询")
+  assert.ok(app.indexOf("checkPageService()") < app.indexOf("await loadAll()"), "健康状态应在配置桥接等待前开始检查")
   assert.ok(app.includes("if (logs.lastUpdated && !logs.loading)"), "日志状态应显示最近成功读取时间")
   assert.ok(app.includes('setAttribute("aria-disabled", String(page.page === 0))'), "分页应保留焦点并用 aria-disabled 表示边界")
   assert.ok(!app.includes('refreshLogsButton").disabled = logs.loading'), "刷新期间不应禁用并移走当前焦点")

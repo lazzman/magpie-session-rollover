@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { request } from "node:http"
-import { startPageService } from "../server/page-service.js"
+import { startPageService, createPageServiceManager } from "../server/page-service.js"
 
 async function fixture(context, readLogs, readMetrics = async () => ({ entries: [], available: true })) {
   const server = await startPageService({ port: 0, readLogs, readMetrics })
@@ -36,6 +36,10 @@ test("日志服务仅监听回环，合法页面可读取且无缓存或动态�
   assert.equal((await fetch(base + "/api/diagnostics", { method: "POST", headers })).status, 405)
   assert.equal((await fetch(base + "/server/diagnostics.js")).status, 404)
   assert.equal((await fetch(base + "/app.js")).status, 200)
+  const wake = await fetch(base + "/index.html", { method: "HEAD" })
+  assert.equal(wake.status, 200)
+  assert.equal(wake.headers.get("content-type"), "text/html; charset=utf-8")
+  assert.equal(wake.body, null)
   assert.equal(reads, 1)
 })
 
@@ -72,4 +76,80 @@ test("诊断日志与请求表现可独立失败，单个数据源失败不会�
   assert.deepEqual(metricsData.entries, [])
   assert.equal(metricsData.performance.entries[0].durationMs, 0)
   assert.ok(metricsData.diagnosticError)
+})
+
+test("旧宿主退场期间遇到端口占用，待旧宿主释放后新宿主自动接管监听", async (context) => {
+  const first = await startPageService({ port: 0, readLogs: async () => ({ entries: [], total: 0 }), readMetrics: async () => ({ entries: [], available: true }) })
+  const port = first.address().port
+  let firstClosed = false
+  const closeFirst = () => {
+    if (firstClosed) return Promise.resolve()
+    firstClosed = true
+    first.closeAllConnections()
+    return new Promise((resolve) => first.close(resolve))
+  }
+  context.after(closeFirst)
+
+  const manager = createPageServiceManager({
+    port,
+    start: (options) => startPageService({ ...options, readLogs: async () => ({ entries: [], total: 0 }), readMetrics: async () => ({ entries: [], available: true }) }),
+    takeoverDelaysMs: [30, 80, 180, 400],
+    watchdogMs: 0,
+  })
+  context.after(() => manager.stop())
+
+  await manager.ensureStarted()
+  assert.equal(manager.deferred, true)
+  assert.equal(manager.server, null)
+
+  await closeFirst()
+  const deadline = Date.now() + 2000
+  while (!manager.server && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.ok(manager.server, "旧宿主退出后新宿主应自动接管端口")
+  assert.equal(manager.deferred, false)
+  const health = await fetch("http://127.0.0.1:" + port + "/health")
+  assert.equal(health.status, 200)
+  assert.deepEqual(await health.json(), { service: "magpie-session-rollover", version: 1 })
+})
+
+test("旧宿主在健康检查瞬间退场时自动重试绑定，若被其他程序占用则立即报错", async () => {
+  let attempts = 0
+  const fakeServer = { close() {}, closeAllConnections() {} }
+  const retrying = createPageServiceManager({
+    port: 3491,
+    retryDelaysMs: [10, 20],
+    watchdogMs: 0,
+    start: async () => {
+      attempts++
+      if (attempts === 1) throw Object.assign(new Error("Failed to start server. Is port 3491 in use?"), { code: "EADDRINUSE" })
+      return fakeServer
+    },
+    probe: async () => ({ ok: false, reachable: false }),
+  })
+  const started = await retrying.ensureStarted()
+  assert.equal(started, fakeServer)
+  assert.equal(attempts, 2)
+  retrying.stop()
+
+  let conflictAttempts = 0
+  const conflicting = createPageServiceManager({
+    port: 3491,
+    retryDelaysMs: [10, 20],
+    watchdogMs: 0,
+    start: async () => {
+      conflictAttempts++
+      throw Object.assign(new Error("Failed to start server. Is port 3491 in use?"), { code: "EADDRINUSE" })
+    },
+    probe: async () => ({ ok: false, reachable: true }),
+  })
+  await assert.rejects(() => conflicting.ensureStarted(), /3491/)
+  assert.equal(conflictAttempts, 1)
+  conflicting.stop()
+})
+
+test("插件入口仅导出单个宿主函数，避免宿主误调辅助函数", async () => {
+  const entry = await import("../page-service.js")
+  assert.deepEqual(Object.keys(entry), ["SessionRolloverPage"])
 })

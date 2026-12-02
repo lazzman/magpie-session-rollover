@@ -41,11 +41,32 @@
     return api
   }
 
+  var appLoaded = false
+
   function loadApp() {
+    if (appLoaded) return
+    appLoaded = true
     var script = document.createElement("script")
     script.src = "app.js"
-    script.onerror = function () { document.getElementById("footerStatus").textContent = "页面脚本加载失败，请重新打开插件页。" }
+    script.onerror = function () {
+      var status = document.getElementById("serviceHealthLabel")
+      if (status) status.textContent = "页面脚本加载失败"
+      var badge = document.getElementById("serviceHealth")
+      if (badge) badge.dataset.state = "offline"
+      var footer = document.getElementById("footerStatus")
+      if (footer) footer.textContent = "页面脚本加载失败，请重新打开插件页。"
+    }
     document.body.appendChild(script)
+  }
+
+  function waitFor(promise, timeoutMs, message) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { reject(new Error(message)) }, timeoutMs)
+      Promise.resolve(promise).then(
+        function (value) { clearTimeout(timer); resolve(value) },
+        function (error) { clearTimeout(timer); reject(error) },
+      )
+    })
   }
 
   async function start() {
@@ -57,7 +78,7 @@
     }
     if (!globalThis.magpie || !globalThis.magpie.ready) { loadApp(); return }
     try {
-      await globalThis.magpie.ready
+      await waitFor(globalThis.magpie.ready, 5000, "Magpie 页面桥接连接超时。")
       var base = globalThis.magpie.service
       if (!base) {
         var host = location.hostname.toLowerCase().replace(/^\[|\]$/g, "")
@@ -66,6 +87,10 @@
       }
       var target = new URL("index.html", base)
       if (!["http:", "https:"].includes(target.protocol)) throw new Error("日志服务地址无效。")
+      setTimeout(function () {
+        globalThis.sessionRolloverServiceError = "后台服务页面跳转超时，已回退加载当前页面。"
+        loadApp()
+      }, 5000)
       location.replace(target.href)
     } catch (error) {
       globalThis.sessionRolloverServiceError = error.message
