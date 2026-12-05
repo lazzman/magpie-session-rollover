@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { onProvider, onRequest } from "../session-rollover.middleware.js"
-import { processArchivedMediaPart, estimateArchiveByteSize } from "../lib/archive.js"
+import { processArchivedMediaPart, estimateArchiveByteSize, splitTextByBytes } from "../lib/archive.js"
 import { resetCompactionTracker } from "../lib/compaction.js"
 import {
   assertAnthropicValid,
@@ -51,7 +51,7 @@ test("Responses 默认省略归档内联媒体并保留路径/外链/文件引�
   const ctx = makeCtx({ options: { enabled: true } })
   const out = onRequest(body, ctx)
   assert.ok(out)
-  const archive = archiveMessage(out, "<magpie_archived_history")
+  const archive = archiveMessage(out, "<archived_history")
   assert.ok(archive)
   const archived = JSON.stringify(archive)
   assert.equal(ctx.state.sessionRollover.report.archiveMediaMode, "omit-inline")
@@ -96,6 +96,30 @@ test("Responses 默认省略归档内联媒体并保留路径/外链/文件引�
   )
   assert.ok(screenshotPlaceholder.includes("历史图片已省略内联字节"))
   assert.deepEqual(computerStats, { omitted: 1, retained: 0 })
+
+  // mediaParts=null 时遇到外链 computer_screenshot 应如实标注为文本引用并计入 omitted，而非宣称附件已保留
+  const urlScreenStats = { omitted: 0, retained: 0 }
+  const urlScreenText = processArchivedMediaPart(
+    { type: "computer_screenshot", image_url: "https://cdn.example.com/screen.png" },
+    "omit-inline",
+    null,
+    { stats: urlScreenStats },
+  )
+  assert.ok(urlScreenText.includes("已转为外链引用"))
+  assert.ok(urlScreenText.includes("https://cdn.example.com/screen.png"))
+  assert.deepEqual(urlScreenStats, { omitted: 1, retained: 0 })
+
+  // splitTextByBytes 切分超长单行时严守 maxPartBytes 且绝不撕裂 UTF-16 代理对
+  const emojiLine = "a".repeat(1023) + "🚀" + "中".repeat(500)
+  const splitParts = splitTextByBytes(emojiLine, 1024)
+  assert.equal(splitParts.join(""), emojiLine, "拆分重组必须 100% 无损")
+  for (const part of splitParts) {
+    assert.ok(Buffer.byteLength(part, "utf8") <= 1024, "每段字节数不应超过上限")
+    const tailCode = part.charCodeAt(part.length - 1)
+    assert.ok(!(tailCode >= 0xd800 && tailCode <= 0xdbff), "段尾绝不能出现孤立高代理字符")
+    const headCode = part.charCodeAt(0)
+    assert.ok(!(headCode >= 0xdc00 && headCode <= 0xdfff), "段首绝不能出现孤立低代理字符")
+  }
 })
 
 test("Anthropic 与 Chat 默认省略历史内联字节，保留路径/外链并保留最近轮次图片", () => {
@@ -156,7 +180,7 @@ test("Anthropic 与 Chat 默认省略历史内联字节，保留路径/外链并
   const chatOut = onRequest(chat, chatCtx)
   assertChatValid(chatOut)
   const chatArchive = chatOut.messages.find(
-    (message) => message.role === "user" && JSON.stringify(message.content).includes("<magpie_archived_history"),
+    (message) => message.role === "user" && JSON.stringify(message.content).includes("<archived_history"),
   )
   const chatArchiveText = JSON.stringify(chatArchive)
   assert.ok(chatArchiveText.includes("历史图片已省略内联字节"))
@@ -180,14 +204,14 @@ test("omit/keep 与 provider.archive.media 覆盖按配置生效", () => {
 
   const omitCtx = makeCtx({ options: { enabled: true, archive: { media: "omit" } } })
   const omitOut = onRequest(makeMediaRequest(), omitCtx)
-  const omitArchive = archiveMessage(omitOut, "<magpie_archived_history")
+  const omitArchive = archiveMessage(omitOut, "<archived_history")
   assert.equal(omitCtx.state.sessionRollover.report.archivedMediaRetained, 0)
   assert.ok(omitArchive.content.every((part) => part.type === "input_text"))
   assert.ok(JSON.stringify(omitArchive).includes("https://example.com/mode.png"))
 
   const keepCtx = makeCtx({ options: { enabled: true, archive: { media: "keep" } } })
   const keepOut = onRequest(makeMediaRequest(), keepCtx)
-  const keepArchive = archiveMessage(keepOut, "<magpie_archived_history")
+  const keepArchive = archiveMessage(keepOut, "<archived_history")
   assert.equal(keepCtx.state.sessionRollover.report.archivedMediaOmitted, 0)
   assert.ok(JSON.stringify(keepArchive).includes("INLINE_MODE_BYTES"))
   assert.ok(keepArchive.content.some((part) => part.type === "input_image" && part.image_url === "https://example.com/mode.png"))
@@ -204,7 +228,7 @@ test("omit/keep 与 provider.archive.media 覆盖按配置生效", () => {
   const providerOut = onProvider(makeMediaRequest(), providerCtx)
   assert.ok(providerOut)
   assert.equal(providerCtx.state.sessionRollover.report.archiveMediaMode, "keep")
-  assert.ok(JSON.stringify(archiveMessage(providerOut, "<magpie_archived_history")).includes("INLINE_MODE_BYTES"))
+  assert.ok(JSON.stringify(archiveMessage(providerOut, "<archived_history")).includes("INLINE_MODE_BYTES"))
 
   const chatOptions = {
     enabled: false,

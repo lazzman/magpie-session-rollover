@@ -59,7 +59,13 @@
         "maxArchiveBytes": 196608
       },
       "archive": {
-        "media": "omit-inline"
+        "media": "omit-inline",
+        "promptPreset": "zh-default",
+        "prompts": {
+          "wholeTurnNote": "",
+          "intraTurnNote": "",
+          "ackTemplate": ""
+        }
       },
       "compaction": {
         "detectClientCompaction": true,

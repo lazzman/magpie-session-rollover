@@ -312,6 +312,43 @@
           </details>
         </section>
 
+        <!-- 4.5 折叠提示词模板 -->
+        <section class="card-section config-section">
+          <details class="fold-panel settings-disclosure" id="promptSettingsPanel" data-prompt-preset="zh-default">
+            <summary class="summary-row"><span class="summary-title" id="promptSettingsSummary">折叠提示词 · 中文标准（默认）</span><span class="advanced-badge" id="promptCustomBadge" hidden>已自定义</span></summary>
+            <div class="fold-body">
+              <div class="advanced-bar">
+                <p>外层固定使用 <code>&lt;archived_history&gt;</code> / <code>&lt;archived_tool_steps&gt;</code> 标签，可按渠道切换语种或自定义内部说明。</p>
+                <button type="button" class="btn btn-sm" id="resetPromptPresetBtn">恢复预设文案</button>
+              </div>
+              <div class="preset-bar" role="group" aria-label="折叠提示词预设">
+                <button type="button" class="preset-btn" data-prompt-preset="zh-default" aria-pressed="true">中文标准（默认）</button>
+                <button type="button" class="preset-btn" data-prompt-preset="zh-concise" aria-pressed="false">中文精简</button>
+                <button type="button" class="preset-btn" data-prompt-preset="en-default" aria-pressed="false">English Standard</button>
+                <button type="button" class="preset-btn" data-prompt-preset="en-concise" aria-pressed="false">English Concise</button>
+                <button type="button" class="preset-btn" data-prompt-preset="bilingual" aria-pressed="false">中英双语</button>
+              </div>
+              <div class="prompt-fields">
+                <div class="field">
+                  <label for="archiveWholeTurnNote">整轮历史折叠说明</label>
+                  <textarea id="archiveWholeTurnNote" class="prompt-textarea" rows="3" maxlength="4000" aria-describedby="archiveWholeTurnNoteHelp"></textarea>
+                  <p class="field-help" id="archiveWholeTurnNoteHelp">位于 <code>&lt;archived_history&gt;</code> 顶部；留空则使用当前预设。</p>
+                </div>
+                <div class="field">
+                  <label for="archiveIntraTurnNote">单轮工具步骤折叠说明</label>
+                  <textarea id="archiveIntraTurnNote" class="prompt-textarea" rows="2" maxlength="4000" aria-describedby="archiveIntraTurnNoteHelp"></textarea>
+                  <p class="field-help" id="archiveIntraTurnNoteHelp">位于 <code>&lt;archived_tool_steps&gt;</code> 顶部；留空则使用当前预设。</p>
+                </div>
+                <div class="field">
+                  <label for="archiveAckTemplate">归档确认消息模板（assistant）</label>
+                  <textarea id="archiveAckTemplate" class="prompt-textarea" rows="2" maxlength="4000" aria-describedby="archiveAckTemplateHelp"></textarea>
+                  <p class="field-help" id="archiveAckTemplateHelp">支持变量：<code>{chunk}</code>、<code>{startTurn}</code>、<code>{endTurn}</code>、<code>{steps}</code>、<code>{stepUnit}</code>；留空则使用当前预设。</p>
+                </div>
+              </div>
+            </div>
+          </details>
+        </section>
+
         <!-- 5. 压缩联动与新会话切换 -->
         <section class="card-section config-section">
           <details class="fold-panel settings-disclosure">
@@ -443,6 +480,13 @@
                   </div>
                 </label>
                 <label class="check-card">
+                  <input type="checkbox" id="respConvertWebSearch">
+                  <div class="check-copy">
+                    <strong>Responses 折叠时转换历史 web_search</strong>
+                    <span>跨代时将已完成的联网搜索条目转为便携只读记录，避免跨会话校验报错。</span>
+                  </div>
+                </label>
+                <label class="check-card">
                   <input type="checkbox" id="respPreserveInclude">
                   <div class="check-copy">
                     <strong>保留顶层 include 字段</strong>
@@ -473,22 +517,22 @@
                 </div>
                 <div class="field">
                   <label for="filterAgents">仅对指定客户端生效（留空不限）</label>
-                  <input type="text" id="filterAgents" placeholder="codex, claude-code">
+                  <input type="text" id="filterAgents" placeholder="codex, claude-code" autocorrect="off" autocapitalize="none" spellcheck="false">
                 </div>
                 <div class="field">
                   <label for="filterModels">仅对指定模型前缀生效（留空不限）</label>
-                  <input type="text" id="filterModels" placeholder="gpt-6.1, claude-sonnet">
+                  <input type="text" id="filterModels" placeholder="gpt-6.1, claude-sonnet" autocorrect="off" autocapitalize="none" spellcheck="false">
                 </div>
               </div>
 
               <div class="field" style="margin-top: 12px;">
                 <label for="compSummaryPatterns">自定义压缩摘要关键词（每行一个，不区分大小写）</label>
-                <textarea id="compSummaryPatterns" placeholder="例如：[HANDOFF_SUMMARY]"></textarea>
+                <textarea id="compSummaryPatterns" placeholder="例如：[HANDOFF_SUMMARY]" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea>
               </div>
             </div>
           </details>
 
-          <details class="fold-panel">
+          <details class="fold-panel" id="jsonPreviewDetails">
             <summary>查看最终生效的完整 options JSON</summary>
             <pre class="json-box" id="jsonPreview">{}</pre>
           </details>

@@ -210,3 +210,63 @@ test("自定义摘要特征匹配（compaction.summaryPatterns）同样适用于
   assert.equal(ctx.state.sessionRollover.report.textCompactionMarker, "custom:[INTERNAL_HANDOFF_V3]")
   assert.notEqual(out.prompt_cache_key, "anth-sess-9")
 })
+
+test("防误判与抗乒乓：辅助请求复用会话键不击穿主会话缓存，HTML <details><summary> 与普通中文不误判压缩", () => {
+  resetCompactionTracker()
+  const baseKey = "shared-sess-key-01"
+  const opts = { enabled: true }
+
+  // 1. 主会话 -> 辅助请求（如标题生成）-> 回到主会话：主会话保持原键不被误升代
+  const mainTurn1 = makeResponsesBody({ turns: 3, cacheKey: baseKey, firstUserText: "帮我重构订单服务" })
+  assert.equal(onRequest(mainTurn1, makeCtx({ options: opts })), undefined)
+
+  const auxReq = makeResponsesBody({ turns: 1, cacheKey: baseKey, firstUserText: "Generate a 4-word title" })
+  const auxCtx = makeCtx({ options: opts })
+  const auxOut = onRequest(auxReq, auxCtx)
+  assert.ok(auxOut, "辅助请求自身走隔离代际")
+
+  const mainTurn2 = makeResponsesBody({ turns: 4, cacheKey: baseKey, firstUserText: "帮我重构订单服务" })
+  const backCtx = makeCtx({ options: opts })
+  const backOut = onRequest(mainTurn2, backCtx)
+  assert.equal(backOut, undefined, "回到已知主会话起点时不应误判为历史重置或击穿 Prompt Cache")
+  assert.equal(backCtx.state.sessionRollover.report.historyResetDetected, false)
+
+  // 2. 首轮含 HTML <details><summary>（>= 20 字）及普通中文讨论“对话已压缩”不应误判为压缩摘要
+  resetCompactionTracker()
+  const htmlBody = makeResponsesBody({
+    turns: 2,
+    cacheKey: "html-sess",
+    firstUserText: "请修复这个组件：\n<details><summary>Click here to expand advanced configuration details</summary><p>body</p></details>",
+  })
+  const htmlCtx = makeCtx({ options: opts })
+  assert.equal(onRequest(htmlBody, htmlCtx), undefined)
+  assert.equal(htmlCtx.state.sessionRollover.report.compactionDetected, false)
+
+  const proseBody = makeResponsesBody({
+    turns: 2,
+    cacheKey: "prose-sess",
+    firstUserText: "请帮我写一段对话已压缩时的友好提示文案",
+  })
+  const proseCtx = makeCtx({ options: opts })
+  assert.equal(onRequest(proseBody, proseCtx), undefined)
+  assert.equal(proseCtx.state.sessionRollover.report.compactionDetected, false)
+
+  // 3. 真实的 OpenCode <summary> 与行首中文摘要仍可准确识别
+  const realOpenCode = makeResponsesBody({
+    turns: 2,
+    cacheKey: "oc-sess",
+    firstUserText: "<summary>Completed API migration and updated all unit tests across modules.</summary>",
+  })
+  const ocCtx = makeCtx({ options: opts })
+  assert.ok(onRequest(realOpenCode, ocCtx))
+  assert.equal(ocCtx.state.sessionRollover.report.textCompactionMarker, "opencode-compact")
+
+  const realZh = makeResponsesBody({
+    turns: 2,
+    cacheKey: "zh-sess",
+    firstUserText: "对话已压缩：已完成数据库迁移并验证通过。",
+  })
+  const zhCtx = makeCtx({ options: opts })
+  assert.ok(onRequest(realZh, zhCtx))
+  assert.equal(zhCtx.state.sessionRollover.report.textCompactionMarker, "generic-zh-summary")
+})

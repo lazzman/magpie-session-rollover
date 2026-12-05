@@ -1,8 +1,11 @@
 package moejstest
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/MoeForge/moejs"
@@ -93,6 +96,9 @@ func TestResponsesAndProviderIsolationInRealMoejs(t *testing.T) {
 		"providers": map[string]any{
 			"new-provider-10": map[string]any{
 				"enabled": true,
+				"archive": map[string]any{
+					"promptPreset": "en-default",
+				},
 			},
 		},
 	}
@@ -170,6 +176,22 @@ func TestResponsesAndProviderIsolationInRealMoejs(t *testing.T) {
 	}
 	if userCount >= 18 {
 		t.Fatalf("moejs 中折叠后用户轮次应 < 18，实际 %d", userCount)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(nextInput); err != nil {
+		t.Fatal(err)
+	}
+	encodedText := buf.String()
+	if !strings.Contains(encodedText, "<archived_history ") {
+		t.Fatalf("moejs 折叠输出应包含无 magpie 关键词的 <archived_history> 标签")
+	}
+	if strings.Contains(strings.ToLower(encodedText), "magpie") {
+		t.Fatalf("moejs 折叠输出不应包含 magpie 关键词")
+	}
+	if !strings.Contains(encodedText, "[Read-only history archive:") {
+		t.Fatalf("moejs 应应用渠道配置的 en-default 英文预设提示词")
 	}
 }
 

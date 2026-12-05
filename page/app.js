@@ -3,6 +3,74 @@
   "use strict"
 
   var GLOBAL_SCOPE = "__global__"
+  var ARCHIVE_PROMPT_MAX_LENGTH = 4000
+  var FORBIDDEN_ARCHIVE_TAG_RE = /<\/?(?:magpie_)?(?:archived_history|archived_tool_steps)\b/i
+  var ARCHIVE_PROMPT_FIELDS = ["wholeTurnNote", "intraTurnNote", "ackTemplate"]
+  var ARCHIVE_PROMPT_FIELD_IDS = {
+    wholeTurnNote: "archiveWholeTurnNote",
+    intraTurnNote: "archiveIntraTurnNote",
+    ackTemplate: "archiveAckTemplate",
+  }
+  var ARCHIVE_PROMPT_FIELD_LABELS = {
+    wholeTurnNote: "整轮历史折叠说明",
+    intraTurnNote: "单轮工具步骤折叠说明",
+    ackTemplate: "归档确认消息模板",
+  }
+  var ARCHIVE_PROMPT_PRESET_LABELS = {
+    "zh-default": "中文标准（默认）",
+    "zh-concise": "中文精简",
+    "en-default": "English Standard",
+    "en-concise": "English Concise",
+    bilingual: "中英双语",
+  }
+  var ARCHIVE_PROMPT_PRESETS = {
+    "zh-default": {
+      wholeTurnNote:
+        "[只读历史归档说明：以下内容是当前会话早前已完成对话与工具执行记录的无损原文。" +
+        "请将其中的事实、文件路径、代码改动与工具输出视为既定上下文，切勿重复执行历史工具调用，" +
+        "也切勿模仿此处的文本日志格式输出伪工具调用——后续任何新操作都必须使用原生 Tool Calling。]",
+      intraTurnNote:
+        "[只读工具步骤归档说明：以下为本轮中已经执行完毕的前置工具调用与原始输出，仅作上下文参考。" +
+        "切勿重复执行已完成的步骤，后续新工具调用仍须通过原生 Tool Calling 发起。]",
+      ackTemplate:
+        "[已完整接收只读历史归档 #{chunk}（第 {startTurn}-{endTurn} 轮，含 {steps} {stepUnit}），继续当前任务。]",
+    },
+    "zh-concise": {
+      wholeTurnNote:
+        "[只读历史：以下为早前已完成对话与工具结果，请直接作为既定上下文继续，切勿重跑历史工具或模仿日志格式，新操作请使用原生 Tool Calling。]",
+      intraTurnNote:
+        "[只读前置步骤：以下为本轮已完成的工具调用与输出，请勿重复执行，后续操作继续使用原生 Tool Calling。]",
+      ackTemplate:
+        "[已接收历史归档 #{chunk}（第 {startTurn}-{endTurn} 轮，{steps} {stepUnit}），继续。]",
+    },
+    "en-default": {
+      wholeTurnNote:
+        "[Read-only history archive: The content below is the verbatim transcript of earlier completed turns and tool executions in this session. " +
+        "Treat all facts, file paths, code changes, and tool outputs as established context. Do not re-run historical tool calls, " +
+        "and do not imitate this plain-text log format to emit pseudo tool calls—always use native Tool Calling for any new action.]",
+      intraTurnNote:
+        "[Read-only tool step archive: The content below contains earlier completed tool calls and raw outputs from the current turn for context only. " +
+        "Do not repeat completed steps; issue any further tool calls via native Tool Calling.]",
+      ackTemplate:
+        "[Received read-only history archive #{chunk} (turns {startTurn}-{endTurn}, {steps} {stepUnit}). Continuing current task.]",
+    },
+    "en-concise": {
+      wholeTurnNote:
+        "[Read-only history: Earlier completed turns and tool outputs follow. Treat them as established context, do not re-run them or imitate this log format, and use native Tool Calling for new actions.]",
+      intraTurnNote:
+        "[Read-only prior steps: Earlier completed tool calls and outputs from this turn follow. Do not repeat them; use native Tool Calling for new actions.]",
+      ackTemplate:
+        "[Archive #{chunk} received (turns {startTurn}-{endTurn}, {steps} {stepUnit}). Continuing.]",
+    },
+    bilingual: {
+      wholeTurnNote:
+        "[只读历史归档 / Read-only history archive：以下为当前会话早前已完成对话与工具执行记录原文。请视为既定事实，切勿重跑历史工具或模仿日志格式，新操作必须使用原生 Tool Calling。 / Verbatim transcript of earlier completed turns and tool outputs. Treat as established context; do not re-run historical tools or imitate this log format—use native Tool Calling for new actions.]",
+      intraTurnNote:
+        "[只读工具步骤 / Read-only tool steps：以下为本轮已完成的前置工具调用与输出，切勿重复执行，后续操作继续使用原生 Tool Calling。 / Earlier completed tool calls and outputs from this turn; do not repeat them—use native Tool Calling.]",
+      ackTemplate:
+        "[已接收历史归档 / Archive #{chunk} received (turns {startTurn}-{endTurn}, {steps} {stepUnit}). 继续当前任务 / Continuing.]",
+    },
+  }
 
   function deriveTurnWatermarks(maxTurns) {
     var limit = Math.max(2, Math.floor(Number(maxTurns) || 20))
@@ -50,6 +118,12 @@
     ),
     archive: {
       media: "omit-inline",
+      promptPreset: "zh-default",
+      prompts: {
+        wholeTurnNote: "",
+        intraTurnNote: "",
+        ackTemplate: "",
+      },
     },
     compaction: {
       detectClientCompaction: true,
@@ -108,6 +182,92 @@
     return val !== null && typeof val === "object" && !Array.isArray(val)
   }
 
+  function mergeArchiveSection(baseArchive, overrideArchive) {
+    var baseObj = isObj(baseArchive) ? baseArchive : {}
+    var overrideObj = isObj(overrideArchive) ? overrideArchive : null
+    var basePreset = baseObj.promptPreset !== undefined ? baseObj.promptPreset : DEFAULTS.archive.promptPreset
+    var overrideHasPreset = Boolean(overrideObj && overrideObj.promptPreset !== undefined)
+    var promptPreset = overrideHasPreset ? overrideObj.promptPreset : basePreset
+    var switchedPreset = overrideHasPreset && overrideObj.promptPreset !== basePreset
+    var basePrompts = !switchedPreset && isObj(baseObj.prompts) ? baseObj.prompts : {}
+    var overridePrompts = isObj(overrideObj && overrideObj.prompts) ? overrideObj.prompts : {}
+    return {
+      media:
+        overrideObj && overrideObj.media !== undefined
+          ? overrideObj.media
+          : baseObj.media !== undefined
+            ? baseObj.media
+            : DEFAULTS.archive.media,
+      promptPreset: promptPreset,
+      prompts: {
+        wholeTurnNote:
+          overridePrompts.wholeTurnNote !== undefined
+            ? overridePrompts.wholeTurnNote
+            : basePrompts.wholeTurnNote !== undefined
+              ? basePrompts.wholeTurnNote
+              : DEFAULTS.archive.prompts.wholeTurnNote,
+        intraTurnNote:
+          overridePrompts.intraTurnNote !== undefined
+            ? overridePrompts.intraTurnNote
+            : basePrompts.intraTurnNote !== undefined
+              ? basePrompts.intraTurnNote
+              : DEFAULTS.archive.prompts.intraTurnNote,
+        ackTemplate:
+          overridePrompts.ackTemplate !== undefined
+            ? overridePrompts.ackTemplate
+            : basePrompts.ackTemplate !== undefined
+              ? basePrompts.ackTemplate
+              : DEFAULTS.archive.prompts.ackTemplate,
+      },
+    }
+  }
+
+  function diffArchiveSection(baseArchive, nextArchive) {
+    var diff = {}
+    var basePreset = baseArchive ? baseArchive.promptPreset : DEFAULTS.archive.promptPreset
+    var nextPreset = nextArchive ? nextArchive.promptPreset : DEFAULTS.archive.promptPreset
+    if (nextArchive && nextArchive.media !== (baseArchive ? baseArchive.media : undefined)) {
+      diff.media = nextArchive.media
+    }
+    var switchedPreset = nextPreset !== basePreset
+    if (switchedPreset) {
+      diff.promptPreset = nextPreset
+    }
+    var basePrompts = switchedPreset ? DEFAULTS.archive.prompts : (isObj(baseArchive && baseArchive.prompts) ? baseArchive.prompts : DEFAULTS.archive.prompts)
+    var nextPrompts = isObj(nextArchive && nextArchive.prompts) ? nextArchive.prompts : DEFAULTS.archive.prompts
+    var promptDiff = diffSection(basePrompts, nextPrompts)
+    if (promptDiff) diff.prompts = promptDiff
+    return Object.keys(diff).length > 0 ? diff : null
+  }
+
+  function resolveEffectiveArchivePrompts(archive) {
+    var presetKey = isObj(archive) && typeof archive.promptPreset === "string" && Object.prototype.hasOwnProperty.call(ARCHIVE_PROMPT_PRESETS, archive.promptPreset)
+      ? archive.promptPreset
+      : "zh-default"
+    var preset = ARCHIVE_PROMPT_PRESETS[presetKey]
+    var custom = isObj(archive && archive.prompts) ? archive.prompts : {}
+    return {
+      preset: presetKey,
+      wholeTurnNote: typeof custom.wholeTurnNote === "string" && custom.wholeTurnNote.trim() ? custom.wholeTurnNote : preset.wholeTurnNote,
+      intraTurnNote: typeof custom.intraTurnNote === "string" && custom.intraTurnNote.trim() ? custom.intraTurnNote : preset.intraTurnNote,
+      ackTemplate: typeof custom.ackTemplate === "string" && custom.ackTemplate.trim() ? custom.ackTemplate : preset.ackTemplate,
+    }
+  }
+
+  function isArchivePromptsCustomized(archive) {
+    if (!isObj(archive) || !isObj(archive.prompts)) return false
+    var presetKey = typeof archive.promptPreset === "string" && Object.prototype.hasOwnProperty.call(ARCHIVE_PROMPT_PRESETS, archive.promptPreset)
+      ? archive.promptPreset
+      : "zh-default"
+    var preset = ARCHIVE_PROMPT_PRESETS[presetKey]
+    for (var idx = 0; idx < ARCHIVE_PROMPT_FIELDS.length; idx++) {
+      var field = ARCHIVE_PROMPT_FIELDS[idx]
+      var val = archive.prompts[field]
+      if (typeof val === "string" && val.trim() && val !== preset[field]) return true
+    }
+    return false
+  }
+
   function mergePolicy(base, override) {
     var root = isObj(base) ? base : {}
     var ov = isObj(override) ? override : null
@@ -118,12 +278,55 @@
       agents: Array.isArray(ov && ov.agents) ? ov.agents.slice() : (Array.isArray(root.agents) ? root.agents.slice() : []),
       models: Array.isArray(ov && ov.models) ? ov.models.slice() : (Array.isArray(root.models) ? root.models.slice() : []),
       watermarks: Object.assign({}, DEFAULTS.watermarks, isObj(root.watermarks) ? root.watermarks : {}, isObj(ov && ov.watermarks) ? ov.watermarks : {}),
-      archive: Object.assign({}, DEFAULTS.archive, isObj(root.archive) ? root.archive : {}, isObj(ov && ov.archive) ? ov.archive : {}),
+      archive: mergeArchiveSection(root.archive, ov && ov.archive),
       compaction: Object.assign({}, DEFAULTS.compaction, isObj(root.compaction) ? root.compaction : {}, isObj(ov && ov.compaction) ? ov.compaction : {}),
       sessionKey: Object.assign({}, DEFAULTS.sessionKey, isObj(root.sessionKey) ? root.sessionKey : {}, isObj(ov && ov.sessionKey) ? ov.sessionKey : {}),
       responses: Object.assign({}, DEFAULTS.responses, isObj(root.responses) ? root.responses : {}, isObj(ov && ov.responses) ? ov.responses : {}),
       anthropic: Object.assign({}, DEFAULTS.anthropic, isObj(root.anthropic) ? root.anthropic : {}, isObj(ov && ov.anthropic) ? ov.anthropic : {}),
     }
+  }
+
+  function sameStringArray(left, right) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
+    for (var idx = 0; idx < left.length; idx++) {
+      if (left[idx] !== right[idx]) return false
+    }
+    return true
+  }
+
+  function diffSection(baseSection, nextSection) {
+    var diff = {}
+    var keys = Object.keys(nextSection || {})
+    for (var idx = 0; idx < keys.length; idx++) {
+      var key = keys[idx]
+      var nextVal = nextSection[key]
+      var baseVal = baseSection ? baseSection[key] : undefined
+      if (Array.isArray(nextVal)) {
+        if (!sameStringArray(baseVal, nextVal)) diff[key] = nextVal.slice()
+      } else if (nextVal !== baseVal) {
+        diff[key] = nextVal
+      }
+    }
+    return Object.keys(diff).length > 0 ? diff : null
+  }
+
+  function buildSparseProviderOverride(baseDoc, nextPolicy) {
+    var base = mergePolicy(baseDoc, null)
+    var override = { enabled: Boolean(nextPolicy.enabled) }
+    if (Boolean(nextPolicy.log) !== Boolean(base.log)) override.log = Boolean(nextPolicy.log)
+    if (!sameStringArray(base.protocols, nextPolicy.protocols)) override.protocols = nextPolicy.protocols.slice()
+    if (!sameStringArray(base.agents, nextPolicy.agents)) override.agents = nextPolicy.agents.slice()
+    if (!sameStringArray(base.models, nextPolicy.models)) override.models = nextPolicy.models.slice()
+
+    var sections = ["watermarks", "compaction", "sessionKey", "responses", "anthropic"]
+    for (var idx = 0; idx < sections.length; idx++) {
+      var name = sections[idx]
+      var changed = diffSection(base[name], nextPolicy[name])
+      if (changed) override[name] = changed
+    }
+    var changedArchive = diffArchiveSection(base.archive, nextPolicy.archive)
+    if (changedArchive) override.archive = changedArchive
+    return override
   }
 
   function isAdvancedWatermarksCustomized(wm) {
@@ -204,6 +407,32 @@
     var archiveMedia = policy.archive && policy.archive.media
     if (archiveMedia !== "omit-inline" && archiveMedia !== "omit" && archiveMedia !== "keep") {
       return invalid("请选择有效的历史图片与文件处理策略", "archiveMediaDefault")
+    }
+    var promptPreset = policy.archive && policy.archive.promptPreset
+    if (promptPreset !== undefined && !Object.prototype.hasOwnProperty.call(ARCHIVE_PROMPT_PRESETS, promptPreset)) {
+      return invalid("请选择有效的折叠提示词预设", "archiveWholeTurnNote")
+    }
+    var archivePrompts = policy.archive && policy.archive.prompts
+    if (archivePrompts !== undefined) {
+      if (!isObj(archivePrompts)) {
+        return invalid("折叠提示词配置必须为对象", "archiveWholeTurnNote")
+      }
+      for (var promptIdx = 0; promptIdx < ARCHIVE_PROMPT_FIELDS.length; promptIdx++) {
+        var promptField = ARCHIVE_PROMPT_FIELDS[promptIdx]
+        var promptVal = archivePrompts[promptField]
+        if (promptVal === undefined) continue
+        var fieldId = ARCHIVE_PROMPT_FIELD_IDS[promptField]
+        var fieldLabel = ARCHIVE_PROMPT_FIELD_LABELS[promptField]
+        if (typeof promptVal !== "string") {
+          return invalid(fieldLabel + "必须为文本", fieldId)
+        }
+        if (promptVal.length > ARCHIVE_PROMPT_MAX_LENGTH) {
+          return invalid(fieldLabel + "长度不能超过 " + ARCHIVE_PROMPT_MAX_LENGTH + " 字符", fieldId)
+        }
+        if (FORBIDDEN_ARCHIVE_TAG_RE.test(promptVal)) {
+          return invalid(fieldLabel + "不能包含外层归档标签", fieldId)
+        }
+      }
     }
     if (!Number.isSafeInteger(policy.sessionKey.maxKeyLength) || policy.sessionKey.maxKeyLength < 32 || policy.sessionKey.maxKeyLength > 256) {
       return invalid("会话标识最大长度必须在 32 到 256 之间", "skMaxKeyLength")
@@ -328,6 +557,8 @@
     var peak = Math.max.apply(null, [1].concat(points.map(function (point) { return Math.max(point.before, point.after) })))
     var magnitude = Math.pow(10, Math.floor(Math.log10(peak)))
     var max = Math.ceil(peak / (magnitude / 2)) * (magnitude / 2)
+    if (max < 2) max = 2
+    else if (max % 2 !== 0) max += 1
     return { points: points, max: max }
   }
 
@@ -473,6 +704,23 @@
     }
   }
 
+  var diagnosticSearchCache = typeof WeakMap === "function" ? new WeakMap() : null
+
+  function getDiagnosticSearchText(entry) {
+    if (diagnosticSearchCache && isObj(entry)) {
+      var cached = diagnosticSearchCache.get(entry)
+      if (typeof cached === "string") return cached
+    }
+    var report = entry.report
+    var searchable = [entry.timestamp || "", report.provider || "", report.protocol || "", diagnosticEvent(report), JSON.stringify(report)]
+      .join(" ")
+      .toLocaleLowerCase()
+    if (diagnosticSearchCache && isObj(entry)) {
+      diagnosticSearchCache.set(entry, searchable)
+    }
+    return searchable
+  }
+
   function filterDiagnosticEntries(entries, filters) {
     var options = isObj(filters) ? filters : {}
     var query = typeof options.search === "string" ? options.search.trim().toLocaleLowerCase() : ""
@@ -484,10 +732,7 @@
       if (options.eventKind === "events" && !hasEvent) return false
       if (options.eventKind === "errors" && report.failed !== true) return false
       if (!query) return true
-      var searchable = [entry.timestamp || "", report.provider || "", report.protocol || "", diagnosticEvent(report), JSON.stringify(report)]
-        .join(" ")
-        .toLocaleLowerCase()
-      return searchable.indexOf(query) >= 0
+      return getDiagnosticSearchText(entry).indexOf(query) >= 0
     })
   }
 
@@ -502,12 +747,16 @@
     globalThis.SessionRolloverPageLogic = {
       DEFAULTS: DEFAULTS,
       PRESETS: PRESETS,
+      ARCHIVE_PROMPT_PRESETS: ARCHIVE_PROMPT_PRESETS,
       deriveTurnWatermarks: deriveTurnWatermarks,
       deriveStepWatermarks: deriveStepWatermarks,
       deriveWatermarksFromLimits: deriveWatermarksFromLimits,
       isAdvancedWatermarksCustomized: isAdvancedWatermarksCustomized,
+      isArchivePromptsCustomized: isArchivePromptsCustomized,
+      resolveEffectiveArchivePrompts: resolveEffectiveArchivePrompts,
       matchPresetKey: matchPresetKey,
       mergePolicy: mergePolicy,
+      buildSparseProviderOverride: buildSparseProviderOverride,
       validateMergedPolicy: validateMergedPolicy,
       getPolicyValidation: getPolicyValidation,
       getDocumentValidation: getDocumentValidation,
@@ -674,6 +923,19 @@
       if (!isServicePage) {
         var serviceTarget = resolvePageServiceTarget(root)
         if (serviceTarget) {
+          var serviceReady = false
+          for (var preAttempt = 0; preAttempt < 3; preAttempt++) {
+            if (await checkPageService(1200)) {
+              serviceReady = true
+              break
+            }
+            if (preAttempt < 2) await new Promise(function (resolve) { setTimeout(resolve, 350) })
+          }
+          if (!serviceReady) {
+            state.diagnostics.error = "后台服务尚未就绪，暂未跳转以免覆盖当前页面。请稍后重试或重新打开插件页。"
+            state.performance.stale = state.performance.available
+            return
+          }
           var navigated = await new Promise(function (resolve) {
             var navTimer = setTimeout(function () { resolve(false) }, 5000)
             try {
@@ -810,7 +1072,22 @@
     $("showErrorsChart").setAttribute("aria-pressed", String(showErrors))
   }
 
-  function renderProviderSelect() {
+  var lastProviderSelectKey = ""
+
+  function computeProviderSelectKey() {
+    var providerKeys = Object.keys(state.doc.providers).sort()
+    var configuredSig = providerKeys.map(function (id) {
+      var ov = state.doc.providers[id]
+      return id + ":" + (ov && ov.enabled ? "1" : "0")
+    }).join(",")
+    var knownSig = state.providers.map(function (item) { return item.id + ":" + item.name }).join(",")
+    return state.scope + "|" + (state.doc.enabled ? "1" : "0") + "|" + (state.saving || state.loading ? "1" : "0") + "|" + configuredSig + "|" + knownSig
+  }
+
+  function renderProviderSelect(force) {
+    var nextKey = computeProviderSelectKey()
+    if (!force && nextKey === lastProviderSelectKey) return
+    lastProviderSelectKey = nextKey
     var select = $("providerSelect")
     var known = new Map()
     state.providers.forEach(function (item) {
@@ -882,7 +1159,7 @@
 
   function renderPresetAndAdvancedState(wm) {
     var matched = matchPresetKey(wm)
-    document.querySelectorAll(".preset-btn").forEach(function (btn) {
+    document.querySelectorAll(".preset-btn[data-preset]").forEach(function (btn) {
       btn.dataset.active = matched && btn.dataset.preset === matched ? "true" : "false"
     })
     $("wmCustomBadge").hidden = !isAdvancedWatermarksCustomized(wm)
@@ -891,6 +1168,17 @@
   function renderPolicySummaries(policy) {
     $("protocolsSummary").textContent = "诊断日志与协议 · 日志" + (policy.log ? "已开" : "已关") + " · " + policy.protocols.length + " 种协议"
     $("archiveSettingsSummary").textContent = "历史图片与附件 · " + ({ "omit-inline": "省略内联字节（推荐）", omit: "纯文本占位", keep: "完整保留" }[policy.archive.media] || "待选择")
+    var promptPreset = (policy.archive && policy.archive.promptPreset) || "zh-default"
+    var promptPresetLabel = ARCHIVE_PROMPT_PRESET_LABELS[promptPreset] || promptPreset
+    var promptCustomized = isArchivePromptsCustomized(policy.archive)
+    $("promptSettingsSummary").textContent = "折叠提示词 · " + promptPresetLabel
+    $("promptCustomBadge").hidden = !promptCustomized
+    $("resetPromptPresetBtn").disabled = !promptCustomized
+    document.querySelectorAll(".preset-btn[data-prompt-preset]").forEach(function (btn) {
+      var active = btn.dataset.promptPreset === promptPreset
+      btn.dataset.active = active ? "true" : "false"
+      btn.setAttribute("aria-pressed", String(active))
+    })
     $("sessionSettingsSummary").textContent = "会话切换 · " + ({ "on-epoch-or-compact": "折叠或压缩时切换（推荐）", "always-scoped": "按对话开头区分", "on-epoch": "仅折叠时切换", never: "不切换" }[policy.sessionKey.rotate] || "待选择")
   }
 
@@ -1003,13 +1291,24 @@
     $("wmChunkSteps").value = policy.watermarks.chunkSteps
     $("wmKeepRecentSteps").value = policy.watermarks.keepRecentSteps
     $("wmMaxArchiveChunks").value = policy.watermarks.maxArchiveChunks
-    $("wmMaxArchiveKB").value = Math.round((policy.watermarks.maxArchiveBytes || 0) / 1024)
+    var rawMaxArchiveBytes = Number.isSafeInteger(policy.watermarks.maxArchiveBytes) && policy.watermarks.maxArchiveBytes >= 0 ? policy.watermarks.maxArchiveBytes : 0
+    var displayMaxArchiveKb = String(Math.round(rawMaxArchiveBytes / 1024))
+    var kbInput = $("wmMaxArchiveKB")
+    kbInput.value = displayMaxArchiveKb
+    kbInput.dataset.rawBytes = String(rawMaxArchiveBytes)
+    kbInput.dataset.displayKb = displayMaxArchiveKb
 
     var archiveMediaMode = (policy.archive && policy.archive.media) || "omit-inline"
     var archiveMediaInputs = document.querySelectorAll('input[name="archiveMediaMode"]')
     archiveMediaInputs.forEach(function (input) {
       input.checked = input.value === archiveMediaMode
     })
+
+    var effectivePrompts = resolveEffectiveArchivePrompts(policy.archive)
+    $("promptSettingsPanel").dataset.promptPreset = effectivePrompts.preset
+    $("archiveWholeTurnNote").value = effectivePrompts.wholeTurnNote
+    $("archiveIntraTurnNote").value = effectivePrompts.intraTurnNote
+    $("archiveAckTemplate").value = effectivePrompts.ackTemplate
 
     var rotateInputs = document.querySelectorAll('input[name="rotateMode"]')
     rotateInputs.forEach(function (input) {
@@ -1030,6 +1329,7 @@
     $("respStripIds").checked = !!policy.responses.stripServerItemIds
     $("respDropReasoning").checked = !!policy.responses.dropReasoningOnRollover
     $("respDropPrevId").checked = !!policy.responses.dropPreviousResponseId
+    $("respConvertWebSearch").checked = policy.responses.convertWebSearchOnFold !== false
     $("respPreserveInclude").checked = !!policy.responses.preserveEncryptedInclude
 
     $("anthTurnMode").value = policy.anthropic.turnCountMode || "logical"
@@ -1056,9 +1356,25 @@
     if ($("protoChat").checked) protocols.push("chat")
 
     var archiveMediaEl = document.querySelector('input[name="archiveMediaMode"]:checked')
+    var promptPanel = $("promptSettingsPanel")
+    var selectedPromptPreset =
+      promptPanel && promptPanel.dataset && Object.prototype.hasOwnProperty.call(ARCHIVE_PROMPT_PRESETS, promptPanel.dataset.promptPreset)
+        ? promptPanel.dataset.promptPreset
+        : "zh-default"
+    var activePromptPreset = ARCHIVE_PROMPT_PRESETS[selectedPromptPreset]
+    function readPromptOverride(fieldId, presetDefault) {
+      var rawVal = String($(fieldId).value || "")
+      if (!rawVal.trim() || rawVal === presetDefault) return ""
+      return rawVal
+    }
     var rotateEl = document.querySelector('input[name="rotateMode"]:checked')
+    var kbInput = $("wmMaxArchiveKB")
+    var kbRawText = String(kbInput.value || "").trim()
     var kbVal = readNumberInput("wmMaxArchiveKB")
-    var currentPolicy = getActivePolicy()
+    var resolvedMaxArchiveBytes =
+      kbInput.dataset && kbRawText === kbInput.dataset.displayKb && Number.isSafeInteger(Number(kbInput.dataset.rawBytes))
+        ? Number(kbInput.dataset.rawBytes)
+        : (Number.isSafeInteger(kbVal) && kbVal >= 0 ? kbVal * 1024 : -1)
 
     return {
       enabled: $("optEnabled").checked,
@@ -1077,10 +1393,16 @@
         chunkSteps: readNumberInput("wmChunkSteps"),
         keepRecentSteps: readNumberInput("wmKeepRecentSteps"),
         maxArchiveChunks: readNumberInput("wmMaxArchiveChunks"),
-        maxArchiveBytes: Number.isSafeInteger(kbVal) && kbVal >= 0 ? kbVal * 1024 : -1,
+        maxArchiveBytes: resolvedMaxArchiveBytes,
       },
       archive: {
         media: archiveMediaEl ? archiveMediaEl.value : "omit-inline",
+        promptPreset: selectedPromptPreset,
+        prompts: {
+          wholeTurnNote: readPromptOverride("archiveWholeTurnNote", activePromptPreset.wholeTurnNote),
+          intraTurnNote: readPromptOverride("archiveIntraTurnNote", activePromptPreset.intraTurnNote),
+          ackTemplate: readPromptOverride("archiveAckTemplate", activePromptPreset.ackTemplate),
+        },
       },
       compaction: {
         detectClientCompaction: $("compDetect").checked,
@@ -1101,7 +1423,7 @@
         stripServerItemIds: $("respStripIds").checked,
         dropReasoningOnRollover: $("respDropReasoning").checked,
         dropPreviousResponseId: $("respDropPrevId").checked,
-        convertWebSearchOnFold: currentPolicy.responses.convertWebSearchOnFold !== false,
+        convertWebSearchOnFold: $("respConvertWebSearch").checked,
         preserveEncryptedInclude: $("respPreserveInclude").checked,
       },
       anthropic: {
@@ -1122,6 +1444,7 @@
     document.querySelectorAll("[data-field-error]").forEach(function (message) {
       var field = $(message.dataset.fieldError)
       message.hidden = true
+      if (!field) return
       field.setAttribute("aria-invalid", "false")
       var descriptions = (field.getAttribute("aria-describedby") || "").split(/\s+/).filter(function (id) { return id && id !== message.id })
       if (descriptions.length) field.setAttribute("aria-describedby", descriptions.join(" "))
@@ -1173,10 +1496,16 @@
     document.querySelectorAll("#configuredChips button").forEach(function (button) { button.disabled = busy })
   }
 
+  function renderJsonPreview() {
+    var details = $("jsonPreviewDetails")
+    if (!details || !details.open) return
+    $("jsonPreview").textContent = JSON.stringify(state.doc, null, 2)
+  }
+
   function updateDerivedUi() {
-    var serialized = JSON.stringify(state.doc, null, 2)
-    $("jsonPreview").textContent = serialized
-    state.dirty = serialized !== state.savedSnapshot
+    var compactSnapshot = JSON.stringify(state.doc)
+    renderJsonPreview()
+    state.dirty = compactSnapshot !== state.savedSnapshot
     state.validationError = getDocumentValidation(state.doc)
 
     var canSave = state.configLoaded && state.dirty && !state.saving && !state.loading && !state.validationError
@@ -1220,7 +1549,7 @@
       var aliases = state.doc.aliases
       state.doc = Object.assign({}, nextPolicy, { providers: providers, aliases: aliases })
     } else {
-      state.doc.providers[state.scope] = nextPolicy
+      state.doc.providers[state.scope] = buildSparseProviderOverride(state.doc, nextPolicy)
     }
     renderProviderSelect()
     renderWatermarkPreview(nextPolicy)
@@ -1356,9 +1685,21 @@
     data.appendChild(table)
   }
 
+  var performanceSummaryCache = { entries: null, scope: null, summary: null }
+
+  function getCachedPerformanceSummary() {
+    var entries = state.performance.entries
+    if (performanceSummaryCache.entries === entries && performanceSummaryCache.scope === state.scope && performanceSummaryCache.summary) {
+      return performanceSummaryCache.summary
+    }
+    var summary = summarizeRequestMetrics(entries, state.scope)
+    performanceSummaryCache = { entries: entries, scope: state.scope, summary: summary }
+    return summary
+  }
+
   function renderRequestPerformance() {
     var data = state.performance
-    var summary = summarizeRequestMetrics(data.entries, state.scope)
+    var summary = getCachedPerformanceSummary()
     var scoped = state.scope === GLOBAL_SCOPE ? "全部渠道" : state.scope
     var status = data.error || (state.diagnostics.loading ? "正在读取已完成请求…" : data.available
       ? summary.total ? "当前范围 " + summary.total + " 条已结束请求 · " + summary.durationCount + " 条含总耗时" + (data.truncated ? " · 仅读取最近记录" : "")
@@ -1457,7 +1798,7 @@
     if (points.length > 1) shape("polyline", { points: coordinates.map(function (point) { return point.x + "," + point.y }).join(" "), class: "request-latency-line" })
     coordinates.forEach(function (coordinate, index) {
       var point = points[index]
-      var dot = shape("circle", { cx: coordinate.x, cy: coordinate.y, r: 3, class: "request-latency-point", "data-outcome": point.outcome })
+      var dot = shape("path", { d: "M " + coordinate.x + " " + coordinate.y + " h 0", class: "request-latency-point", "data-outcome": point.outcome })
       var title = document.createElementNS(namespace, "title")
       title.textContent = point.timestamp + " · " + formatRequestDuration(point.durationMs)
       dot.appendChild(title)
@@ -1570,7 +1911,7 @@
 
   function renderDiagnosticCacheSummary() {
     var data = state.performance
-    var summary = summarizeRequestMetrics(data.entries, state.scope)
+    var summary = getCachedPerformanceSummary()
     var scopeLabel = state.scope === GLOBAL_SCOPE ? "全部渠道" : state.scope
     $("diagnosticsCacheScope").textContent = scopeLabel
     $("diagnosticsCacheReadTokens").textContent = summary.cacheMetricsCount ? formatRequestTokens(summary.cacheReadTokens) : "暂无数据"
@@ -1642,28 +1983,13 @@
     listHost.appendChild(list)
   }
 
-  function renderDiagnostics() {
+  function renderDiagnosticsList() {
     var logs = state.diagnostics
     var list = $("diagnosticsList")
     list.textContent = ""
-    $("refreshDiagnosticsButton").setAttribute("aria-busy", String(logs.loading))
-    $("refreshDiagnosticsButton").textContent = logs.loading ? "正在读取…" : "刷新数据"
-    $("refreshPerformanceButton").setAttribute("aria-busy", String(logs.loading))
-    $("refreshPerformanceButton").textContent = logs.loading ? "正在读取…" : "刷新数据"
-    $("refreshLogsButton").setAttribute("aria-busy", String(logs.loading))
-    $("refreshLogsButton").textContent = logs.loading ? "正在读取…" : "刷新日志"
-    $("dashboardPanel").setAttribute("aria-busy", String(logs.loading))
-    $("diagnosticsPanel").setAttribute("aria-busy", String(logs.loading))
     var scopeFilter = $("diagnosticsScopeOnly")
     scopeFilter.disabled = state.scope === GLOBAL_SCOPE
     if (scopeFilter.disabled) scopeFilter.checked = false
-    renderDiagnosticsLatest(logs)
-    renderDiagnosticOverview(latestDiagnosticEntry(logs.entries, state.scope), logs)
-    renderDashboardStatus()
-    renderDiagnosticChart()
-    renderRequestPerformance()
-    renderDiagnosticCacheSummary()
-    renderPerformanceView()
     var entries = filterDiagnosticEntries(logs.entries, {
       currentScopeOnly: scopeFilter.checked,
       scope: state.scope,
@@ -1727,6 +2053,15 @@
         ["省略旧附件", String(report.archivedMediaOmitted || 0)],
         ["历史分代", report.generationTag || "—"],
       ]
+      if (report.textCompactionMarker) {
+        fields.push(["压缩识别", report.textCompactionMarker])
+      }
+      if (Number.isSafeInteger(report.encryptedCompactionCount) && report.encryptedCompactionCount > 0) {
+        fields.push(["加密压缩屏障", String(report.encryptedCompactionCount)])
+      }
+      if (isObj(report.responseUsage) && Number.isSafeInteger(report.responseUsage.cacheReadTokens)) {
+        fields.push(["响应缓存读取", formatRequestTokens(report.responseUsage.cacheReadTokens)])
+      }
       fields.forEach(function (field) {
         var term = document.createElement("dt")
         var value = document.createElement("dd")
@@ -1760,6 +2095,26 @@
     })
   }
 
+  function renderDiagnostics() {
+    var logs = state.diagnostics
+    $("refreshDiagnosticsButton").setAttribute("aria-busy", String(logs.loading))
+    $("refreshDiagnosticsButton").textContent = logs.loading ? "正在读取…" : "刷新数据"
+    $("refreshPerformanceButton").setAttribute("aria-busy", String(logs.loading))
+    $("refreshPerformanceButton").textContent = logs.loading ? "正在读取…" : "刷新数据"
+    $("refreshLogsButton").setAttribute("aria-busy", String(logs.loading))
+    $("refreshLogsButton").textContent = logs.loading ? "正在读取…" : "刷新日志"
+    $("dashboardPanel").setAttribute("aria-busy", String(logs.loading))
+    $("diagnosticsPanel").setAttribute("aria-busy", String(logs.loading))
+    renderDiagnosticsLatest(logs)
+    renderDiagnosticOverview(latestDiagnosticEntry(logs.entries, state.scope), logs)
+    renderDashboardStatus()
+    renderDiagnosticChart()
+    renderRequestPerformance()
+    renderDiagnosticCacheSummary()
+    renderPerformanceView()
+    renderDiagnosticsList()
+  }
+
   async function refreshDiagnostics() {
     if (state.diagnostics.loading) return
     var token = document.querySelector('meta[name="session-rollover-token"]')
@@ -1780,10 +2135,15 @@
         throw new Error("后台数据服务未连接。重新打开插件页可尝试唤醒服务。")
       }
       var response = await fetch(new URL("api/diagnostics", location.href), { headers: { "X-Session-Rollover-Read": token.content }, signal: controller.signal })
-      if (response.status === 403 && !state.dirty && !state.diagnostics.reloadingForToken) {
-        state.diagnostics.reloadingForToken = true
-        location.reload()
-        return
+      if (response.status === 403) {
+        if (!state.dirty && !state.diagnostics.reloadingForToken) {
+          state.diagnostics.reloadingForToken = true
+          location.reload()
+          return
+        }
+        if (state.dirty) {
+          throw new Error("后台服务已重启并更新读取凭证。请先保存或放弃未保存的配置草稿，再刷新页面重新连接。")
+        }
       }
       if (!response.ok) throw new Error("日志服务返回 " + response.status + "，请重试或重新打开插件页。")
       var result = await response.json()
@@ -1880,9 +2240,7 @@
         var aliases = state.doc.aliases
         state.doc = Object.assign({}, clone(DEFAULTS), { providers: providers, aliases: aliases })
       } else {
-        var base = mergePolicy(state.doc, null)
-        base.enabled = true
-        state.doc.providers[state.scope] = base
+        state.doc.providers[state.scope] = { enabled: true }
       }
       renderAll()
     })
@@ -1903,11 +2261,15 @@
       $("wmKeepRecentSteps").value = derived.keepRecentSteps
       $("wmStepCountMode").value = DEFAULTS.watermarks.stepCountMode
       $("wmMaxArchiveChunks").value = DEFAULTS.watermarks.maxArchiveChunks
-      $("wmMaxArchiveKB").value = Math.round(DEFAULTS.watermarks.maxArchiveBytes / 1024)
+      var kbInput = $("wmMaxArchiveKB")
+      var defaultKb = String(Math.round(DEFAULTS.watermarks.maxArchiveBytes / 1024))
+      kbInput.value = defaultKb
+      kbInput.dataset.rawBytes = String(DEFAULTS.watermarks.maxArchiveBytes)
+      kbInput.dataset.displayKb = defaultKb
       commitFormToDoc()
     })
 
-    document.querySelectorAll(".preset-btn").forEach(function (btn) {
+    document.querySelectorAll(".preset-btn[data-preset]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         if (state.saving || state.loading) return
         var preset = PRESETS[btn.dataset.preset]
@@ -1922,6 +2284,30 @@
         $("wmKeepRecentSteps").value = preset.keepRecentSteps
         commitFormToDoc()
       })
+    })
+
+    document.querySelectorAll(".preset-btn[data-prompt-preset]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (state.saving || state.loading) return
+        var key = btn.dataset.promptPreset
+        var preset = ARCHIVE_PROMPT_PRESETS[key]
+        if (!preset) return
+        $("promptSettingsPanel").dataset.promptPreset = key
+        $("archiveWholeTurnNote").value = preset.wholeTurnNote
+        $("archiveIntraTurnNote").value = preset.intraTurnNote
+        $("archiveAckTemplate").value = preset.ackTemplate
+        commitFormToDoc()
+      })
+    })
+
+    $("resetPromptPresetBtn").addEventListener("click", function () {
+      if (state.saving || state.loading) return
+      var key = $("promptSettingsPanel").dataset.promptPreset
+      var preset = ARCHIVE_PROMPT_PRESETS[key] || ARCHIVE_PROMPT_PRESETS["zh-default"]
+      $("archiveWholeTurnNote").value = preset.wholeTurnNote
+      $("archiveIntraTurnNote").value = preset.intraTurnNote
+      $("archiveAckTemplate").value = preset.ackTemplate
+      commitFormToDoc()
     })
 
     $("formFieldset").addEventListener("input", handleFormInteraction)
@@ -1944,31 +2330,32 @@
     $("discardDraftDialog").addEventListener("close", function () {
       if ($("discardDraftDialog").returnValue === "discard") loadAll()
     })
+    $("jsonPreviewDetails").addEventListener("toggle", renderJsonPreview)
     $("locateErrorButton").addEventListener("click", locateValidationError)
     $("refreshDiagnosticsButton").addEventListener("click", refreshDiagnostics)
     $("refreshPerformanceButton").addEventListener("click", refreshDiagnostics)
     $("refreshLogsButton").addEventListener("click", refreshDiagnostics)
     $("wakeServiceButton").addEventListener("click", wakePageService)
     ;["diagnosticsScopeOnly", "diagnosticsEventFilter"].forEach(function (id) {
-      $(id).addEventListener("change", function () { state.diagnostics.page = 0; renderDiagnostics() })
+      $(id).addEventListener("change", function () { state.diagnostics.page = 0; renderDiagnosticsList() })
     })
-    $("diagnosticsSearch").addEventListener("input", function () { state.diagnostics.page = 0; renderDiagnostics() })
+    $("diagnosticsSearch").addEventListener("input", function () { state.diagnostics.page = 0; renderDiagnosticsList() })
     $("clearDiagnosticsFilters").addEventListener("click", function () {
       $("diagnosticsSearch").value = ""
       $("diagnosticsEventFilter").value = "all"
       $("diagnosticsScopeOnly").checked = false
       state.diagnostics.page = 0
-      renderDiagnostics()
+      renderDiagnosticsList()
     })
     $("previousLogsPage").addEventListener("click", function () {
       if (this.getAttribute("aria-disabled") === "true") return
       state.diagnostics.page--
-      renderDiagnostics()
+      renderDiagnosticsList()
     })
     $("nextLogsPage").addEventListener("click", function () {
       if (this.getAttribute("aria-disabled") === "true") return
       state.diagnostics.page++
-      renderDiagnostics()
+      renderDiagnosticsList()
     })
     $("showLatencyChart").addEventListener("click", function () { state.performanceChart = "latency"; renderPerformanceView() })
     $("showErrorsChart").addEventListener("click", function () { state.performanceChart = "errors"; renderPerformanceView() })
@@ -2016,7 +2403,7 @@
         ? await globalThis.magpie.options.get()
         : clone(DEFAULTS)
       state.doc = normalizeDocument(raw)
-      state.savedSnapshot = JSON.stringify(state.doc, null, 2)
+      state.savedSnapshot = JSON.stringify(state.doc)
       state.configLoaded = true
       state.revealValidation = true
       renderAll()
@@ -2047,7 +2434,7 @@
     try {
       var saved = await globalThis.magpie.options.set(submitted)
       state.doc = normalizeDocument(saved || submitted)
-      state.savedSnapshot = JSON.stringify(state.doc, null, 2)
+      state.savedSnapshot = JSON.stringify(state.doc)
       state.notice = { text: "配置已保存并热加载，下一条匹配请求将立即生效。", tone: "success", footer: "已保存" }
       state.saving = false
       renderAll()

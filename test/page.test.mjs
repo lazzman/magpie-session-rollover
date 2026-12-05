@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import vm from "node:vm"
 import { fileURLToPath } from "node:url"
-import { DEFAULT_CONFIG, resolvePolicy, validatePolicy } from "../lib/config.js"
+import { ARCHIVE_PROMPT_PRESETS, DEFAULT_CONFIG, resolvePolicy, validatePolicy } from "../lib/config.js"
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -45,6 +45,11 @@ test("page/app.js 默认值、自动推算水位、预设与后端配置校验�
   assert.deepEqual(
     JSON.parse(JSON.stringify(logic.DEFAULTS.archive)),
     JSON.parse(JSON.stringify(DEFAULT_CONFIG.archive))
+  )
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.ARCHIVE_PROMPT_PRESETS)),
+    JSON.parse(JSON.stringify(ARCHIVE_PROMPT_PRESETS)),
+    "前后端折叠提示词预设内容必须保持严格一致",
   )
   assert.deepEqual(
     [logic.DEFAULTS.watermarks.triggerTurns, logic.DEFAULTS.watermarks.chunkTurns],
@@ -236,6 +241,54 @@ test("请求对比图按范围与协议口径隔离，最多保留最近十二�
   assert.equal(trend.max, 250)
   assert.ok(trend.points.every((point) => point.provider === "p1"))
   assert.equal(logic.getDiagnosticTrend([], "p1", "turns").points.length, 0)
+
+  // 小奇数峰值应规整为偶数刻度，避免 Y 轴中线出现 0.5 / 1.5 轮小数
+  for (const peak of [1, 3, 15]) {
+    const smallTrend = logic.getDiagnosticTrend([
+      {
+        timestamp: "2026-11-25 19:10:00",
+        report: { provider: "p1", protocol: "responses", turnCountMode: "logical", metrics: { rawVisibleTurns: peak, finalVisibleTurns: peak } },
+      },
+    ], "p1", "turns")
+    assert.equal(smallTrend.max % 2, 0, "峰值 " + peak + " 的坐标轴上限应为偶数整数")
+    assert.ok(smallTrend.max >= peak)
+  }
+
+  // 渠道覆盖稀疏差异保存：仅持久化与全局不同的字段，保留全局继承
+  const baseDoc = JSON.parse(JSON.stringify(logic.DEFAULTS))
+  const enabledOnly = logic.mergePolicy(baseDoc, { enabled: true })
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.buildSparseProviderOverride(baseDoc, enabledOnly))),
+    { enabled: true },
+  )
+  const customMedia = logic.mergePolicy(baseDoc, { enabled: true, archive: { media: "keep" }, responses: { convertWebSearchOnFold: false } })
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.buildSparseProviderOverride(baseDoc, customMedia))),
+    { enabled: true, archive: { media: "keep" }, responses: { convertWebSearchOnFold: false } },
+  )
+
+  // 全局自定义提示词后，单渠道切到英文预设不应串入全局中文自定义文案，且稀疏保存可精确还原
+  const customGlobalDoc = logic.mergePolicy(baseDoc, {
+    archive: {
+      promptPreset: "zh-default",
+      prompts: { wholeTurnNote: "全局中文说明" },
+    },
+  })
+  const enProviderPolicy = logic.mergePolicy(customGlobalDoc, { enabled: true, archive: { promptPreset: "en-default" } })
+  assert.equal(enProviderPolicy.archive.promptPreset, "en-default")
+  assert.equal(enProviderPolicy.archive.prompts.wholeTurnNote, "")
+  assert.equal(logic.isArchivePromptsCustomized(enProviderPolicy.archive), false)
+  const sparseEn = JSON.parse(JSON.stringify(logic.buildSparseProviderOverride(customGlobalDoc, enProviderPolicy)))
+  assert.deepEqual(sparseEn, { enabled: true, archive: { promptPreset: "en-default" } })
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.mergePolicy(customGlobalDoc, sparseEn).archive)),
+    JSON.parse(JSON.stringify(enProviderPolicy.archive)),
+  )
+
+  const badTagPolicy = logic.mergePolicy(baseDoc, { archive: { prompts: { wholeTurnNote: "包含 </archived_history>" } } })
+  const badTagErr = logic.getPolicyValidation(badTagPolicy)
+  assert.equal(badTagErr && badTagErr.field, "archiveWholeTurnNote")
+  assert.match(badTagErr.message, /不能包含外层归档标签/)
 })
 
 test("请求表现按渠道统计成功率、耗时与错误分布，取消和未知结果不进入分母", () => {
@@ -481,6 +534,13 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
       "page/index.html 应提供归档媒体策略 " + mode,
     )
   }
+  for (const preset of ["zh-default", "zh-concise", "en-default", "en-concise", "bilingual"]) {
+    assert.ok(
+      html.includes('data-prompt-preset="' + preset + '"'),
+      "page/index.html 应提供折叠提示词预设 " + preset,
+    )
+  }
+  assert.ok(css.includes("field-sizing: content"), "提示词输入框应支持随内容自动调整高度")
   const bridgeIdx = html.indexOf('<script src="_magpie/bridge.js"></script>')
   const appIdx = html.indexOf('<script src="start.js"')
   assert.ok(bridgeIdx >= 0, "page/index.html 必须显式引入 _magpie/bridge.js")

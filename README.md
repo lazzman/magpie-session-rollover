@@ -94,6 +94,22 @@ magpie plugin options magpie-middleware-session-rollover '{
 
 该策略只影响被折叠进历史档案的内容；最近保留的对话和未闭合工具步骤继续按原请求保留。可以在全局配置中设置 `archive.media`，也可在 `providers.<provider-id>.archive.media` 中覆盖。
 
+### 折叠提示词与预设（`archive.promptPreset` / `archive.prompts`）
+
+外层固定使用中性标签 `<archived_history ...>` 与 `<archived_tool_steps ...>`（不含 `magpie` 关键词），标签内部的三段说明文案支持多套预设与自定义，并支持按渠道覆盖：
+
+| 预设 ID | 说明 |
+| :--- | :--- |
+| `zh-default` | 中文标准（默认）：完整说明只读历史语义与原生 Tool Calling 约束 |
+| `zh-concise` | 中文精简：更低提示词开销 |
+| `en-default` | English Standard：英文完整说明，适合偏英文语境模型或渠道 |
+| `en-concise` | English Concise：英文精简说明 |
+| `bilingual` | 中英双语：适合中英混用会话 |
+
+- `archive.prompts.wholeTurnNote`：整轮历史归档头部说明（留空沿用当前预设）
+- `archive.prompts.intraTurnNote`：单轮工具步骤归档头部说明（留空沿用当前预设）
+- `archive.prompts.ackTemplate`：整轮归档对应的助手确认消息模板（支持 `{chunk}`、`{startTurn}`、`{endTurn}`、`{steps}`、`{stepUnit}`；留空沿用当前预设）
+
 ### 压缩与会话键分代（`compaction` / `sessionKey`）
 
 | 字段 | 默认值 | 说明 |

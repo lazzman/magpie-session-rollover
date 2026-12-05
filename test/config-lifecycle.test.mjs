@@ -33,6 +33,35 @@ test("水位配置校验：合法配置通过，越界或不满足几何约束�
   }
   assert.ok(validateOptions({ archive: { media: "invalid" } }))
   assert.ok(validateOptions({ providers: { p1: { enabled: true, archive: { media: "invalid" } } } }))
+  for (const promptPreset of ["zh-default", "zh-concise", "en-default", "en-concise", "bilingual"]) {
+    assert.equal(validateOptions({ archive: { promptPreset } }), null)
+    assert.equal(validateOptions({ providers: { p1: { enabled: true, archive: { promptPreset } } } }), null)
+  }
+  assert.equal(
+    validateOptions({
+      archive: {
+        promptPreset: "en-default",
+        prompts: {
+          wholeTurnNote: "[Custom archive note]",
+          intraTurnNote: "[Custom tool steps note]",
+          ackTemplate: "[Ack #{chunk} {startTurn}-{endTurn} ({steps} {stepUnit})]",
+        },
+      },
+    }),
+    null,
+  )
+  assert.ok(validateOptions({ archive: { promptPreset: "unknown-preset" } }))
+  assert.ok(validateOptions({ archive: { prompts: "not-an-object" } }))
+  assert.ok(validateOptions({ archive: { prompts: { wholeTurnNote: 123 } } }))
+  assert.ok(validateOptions({ archive: { prompts: { ackTemplate: "x".repeat(4001) } } }))
+  assert.ok(validateOptions({ archive: { prompts: { wholeTurnNote: "bad </archived_history> tag" } } }))
+  assert.ok(validateOptions({ archive: { prompts: { intraTurnNote: "bad <archived_tool_steps> tag" } } }))
+  assert.ok(validateOptions({ providers: { p1: { enabled: true, archive: { promptPreset: "invalid" } } } }))
+  assert.ok(validateOptions({ providers: { p1: "invalid-not-object" } }), "非对象渠道覆盖应被拒绝")
+  assert.ok(validateOptions({ protocols: [] }), "空协议数组应被拒绝")
+  assert.ok(validateOptions({ enabled: "true" }), "非布尔 enabled 应被拒绝")
+  assert.ok(validateOptions({ agents: [123] }), "非字符串 agents 元素应被拒绝")
+  assert.ok(validateOptions({ compaction: { summaryPatterns: [123] } }), "非字符串 summaryPatterns 元素应被拒绝")
 
   const ctx = makeCtx({ options: { watermarks: { triggerTurns: 25, maxTurns: 20 } } })
   const res = onRequest(makeResponsesBody({ turns: 18 }), ctx)
@@ -192,9 +221,45 @@ test("大归档字节软上限拆分（maxArchiveBytes）与二次重入幂等�
   assert.equal(reentered, undefined, "已折叠至水位内的请求重入时不应被二次改写")
 })
 
-test("Fail-open 保障：遇到异常或畸形请求体时永不抛错阻断请求", () => {
+test("Fail-open 保障：遇到异常或畸形请求体时永不抛错阻断请求，且单渠道 log=true 能记录含渠道名的 fail-open 与响应缓存日志", () => {
   const ctx = makeCtx({ options: { enabled: true } })
   assert.equal(onRequest(null, ctx), undefined)
   assert.equal(onRequest({ input: "plain string input" }, ctx), undefined)
   assert.equal(onProvider({ input: [] }, { ...ctx, provider: { id: "p1" } }), undefined)
+
+  // 验证全局 log=false、单渠道 log=true 时：onProvider fail-open 能记录含渠道 ID 的日志，且 onResponse 能记录关联 seq 的缓存用量
+  const captured = []
+  const origLog = console.log
+  console.log = (...args) => captured.push(args.join(" "))
+  try {
+    const throwingBody = {
+      model: "gpt-6.1-sol",
+      get input() {
+        throw new Error("boom-secret-detail")
+      },
+    }
+    const failCtx = makeCtx({
+      options: { enabled: false, log: false, providers: { xingchiapi: { enabled: true, log: true } } },
+      provider: { id: "xingchiapi", model: "gpt-6.1-sol" },
+    })
+    assert.equal(onProvider(throwingBody, failCtx), undefined)
+    assert.ok(
+      captured.some((line) => line.includes("fail-open onProvider[xingchiapi]:")),
+      "单渠道开启 log 时 fail-open 应记录并标注渠道 ID",
+    )
+
+    captured.length = 0
+    const okCtx = makeCtx({
+      options: { enabled: false, log: false, providers: { xingchiapi: { enabled: true, log: true } } },
+      provider: { id: "xingchiapi", model: "gpt-6.1-sol" },
+    })
+    onProvider(makeResponsesBody({ turns: 3 }), okCtx)
+    onResponse({ usage: { input_tokens: 2000, output_tokens: 100, input_tokens_details: { cached_tokens: 1500 } } }, okCtx)
+    const respLine = captured.find((line) => line.includes('"phase":"response"'))
+    assert.ok(respLine, "开启诊断日志时 onResponse 应输出归一化用量记录")
+    assert.ok(respLine.includes('"cacheReadTokens":1500'))
+    assert.ok(respLine.includes('"seq":' + okCtx.state.sessionRollover.logSeq))
+  } finally {
+    console.log = origLog
+  }
 })

@@ -58,11 +58,64 @@ test("Anthropic Messages：整轮折叠保持严格交替、工具闭合与显�
     "历史图片块应以原生 Anthropic image 形态保留",
   )
 
-  // 验证 JSON 形态 metadata.user_id 的 session_id 已随分代轮换
+  // 验证 JSON 形态 metadata.user_id 的 session_id 已随分代轮换且诊断正确上报 sessionKeyRotated
   const parsedUserId = JSON.parse(out.metadata.user_id)
   assert.equal(parsedUserId.device_id, "dev-1")
   assert.equal(parsedUserId.account_uuid, "acc-1")
   assert.notEqual(parsedUserId.session_id, "sess-anth-01")
+  assert.equal(ctx.state.sessionRollover.report.sessionKeyRotated, true, "轮换 metadata.user_id 后 report.sessionKeyRotated 应为 true")
+})
+
+test("Anthropic Messages：user-messages 高分代绝不折空当前活跃轮次，且未折叠仅轮换 user_id 不污染原对象", () => {
+  resetCompactionTracker()
+  const messages = []
+  for (let i = 1; i <= 25; i++) {
+    messages.push({ role: "user", content: "User turn " + i })
+    if (i >= 24) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: "t" + i, name: "read", input: {} }] })
+      messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "t" + i, content: "ok" }] })
+    }
+    if (i < 25) {
+      messages.push({ role: "assistant", content: "Done " + i })
+    }
+  }
+  const out = onRequest(
+    { model: "claude-sonnet-4", messages },
+    makeCtx({
+      protocol: "anthropic",
+      options: {
+        enabled: true,
+        watermarks: { maxTurns: 10, triggerTurns: 9, chunkTurns: 7, keepRecentTurns: 2, maxArchiveChunks: 6 },
+        anthropic: { turnCountMode: "user-messages" },
+      },
+    }),
+  )
+  assert.ok(out)
+  assertAnthropicValid(out)
+  assert.equal(out.messages.at(-1).role, "user", "绝不能把当前活跃轮次折空导致以 assistant 结尾")
+  assert.ok(JSON.stringify(out.messages.at(-1)).includes("t25") || JSON.stringify(out.messages).includes("User turn 25"))
+
+  // 未折叠仅轮换 metadata.user_id（走浅拷贝快路径 + 遵守 maxKeyLength）
+  resetCompactionTracker()
+  const compactBody = makeAnthropicBody({
+    turns: 2,
+    userId: JSON.stringify({ session_id: "very-long-anthropic-session-" + "z".repeat(40) }),
+    firstUserText: "This session is being continued from a previous conversation. Summary: ready.",
+  })
+  const snapshot = JSON.stringify(compactBody)
+  const fastCtx = makeCtx({
+    protocol: "anthropic",
+    options: {
+      enabled: true,
+      sessionKey: { rotateAnthropicUserId: true, maxKeyLength: 48 },
+    },
+  })
+  const fastOut = onRequest(compactBody, fastCtx)
+  assert.ok(fastOut)
+  assert.equal(JSON.stringify(compactBody), snapshot, "快路径绝不能原地修改入参或 metadata")
+  assert.equal(fastCtx.state.sessionRollover.report.folded, false)
+  assert.equal(fastCtx.state.sessionRollover.report.sessionKeyRotated, true)
+  assert.ok(JSON.parse(fastOut.metadata.user_id).session_id.length <= 48)
 })
 
 test("Anthropic Messages：单轮 90 步工具调用与 user-messages 计数模式均严格维持交替合法性", () => {

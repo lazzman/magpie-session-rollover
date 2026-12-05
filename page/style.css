@@ -606,6 +606,23 @@ textarea {
   font-size: 12.5px;
 }
 
+.prompt-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.prompt-textarea {
+  width: 100%;
+  height: auto;
+  field-sizing: content;
+  min-block-size: 3lh;
+  max-block-size: 10lh;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
 .preview-card {
   margin-top: 16px;
   padding: 14px 16px;
@@ -1551,19 +1568,18 @@ textarea,
 }
 
 .request-latency-point {
-  fill: var(--chart-after);
+  fill: none;
   stroke: var(--chart-after);
-  stroke-width: 2px;
+  stroke-width: 6px;
+  stroke-linecap: round;
   vector-effect: non-scaling-stroke;
 }
 
 .request-latency-point[data-outcome="failure"] {
-  fill: var(--danger);
   stroke: var(--danger);
 }
 
 .request-latency-point[data-outcome="canceled"] {
-  fill: var(--muted);
   stroke: var(--muted);
 }
 

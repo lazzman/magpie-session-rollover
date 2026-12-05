@@ -20,7 +20,13 @@
     "maxArchiveBytes": 196608
   },
   "archive": {
-    "media": "omit-inline"
+    "media": "omit-inline",
+    "promptPreset": "zh-default",
+    "prompts": {
+      "wholeTurnNote": "",
+      "intraTurnNote": "",
+      "ackTemplate": ""
+    }
   },
   "sessionKey": {
     "rotate": "on-epoch-or-compact",
@@ -47,7 +53,8 @@
     "design-review-provider": {
       "enabled": true,
       "archive": {
-        "media": "keep"
+        "media": "keep",
+        "promptPreset": "en-default"
       }
     }
   }

@@ -151,7 +151,8 @@ test("Codex Responses：单轮突发 90..200 段模型输出无损分代折叠�
     const serialized = JSON.stringify(out)
     assert.ok(serialized.includes("TOOL_OUT_1_OK"), "第 1 步输出必须无损保留")
     assert.ok(serialized.includes("TOOL_OUT_" + totalCalls + "_OK"), "最后一步输出必须无损保留")
-    assert.ok(serialized.includes("<magpie_archived_tool_steps"), "应包含工具步骤归档标签")
+    assert.ok(serialized.includes("<archived_tool_steps"), "应包含工具步骤归档标签")
+    assert.ok(!/magpie/i.test(serialized), "折叠外层标签和提示词不应包含 magpie 关键词")
 
     const report = ctx.state.sessionRollover.report
     const userItem = out.input.find((item) => item.role === "user")
@@ -275,4 +276,81 @@ test("Codex Responses：多轮累计超步数水位（6 轮 × 15 步 = 90 步�
     JSON.stringify(out7.input.slice(0, 3)),
     "步数触发的整轮归档块应具备纯前缀稳定性",
   )
+})
+
+test("Codex Responses：高 maxArchiveChunks 严格收敛不越界，keepRecentSteps=0 步数封箱无前缀漂移且大首轮不卡死", () => {
+  // 1. maxArchiveChunks >= triggerTurns - keepRecentTurns 时仍应自动钳制并收敛
+  resetCompactionTracker()
+  const strictHighChunks = {
+    enabled: true,
+    watermarks: {
+      maxTurns: 10,
+      triggerTurns: 9,
+      chunkTurns: 7,
+      keepRecentTurns: 2,
+      maxArchiveChunks: 10,
+    },
+  }
+  for (let turns = 9; turns <= 40; turns++) {
+    const out = onRequest(makeResponsesBody({ turns }), makeCtx({ options: strictHighChunks }))
+    assert.ok(out, "第 " + turns + " 轮应触发折叠")
+    const stats = countResponsesStats(out)
+    assert.ok(stats.userMessages < 9, "第 " + turns + " 轮折叠后轮次应严格 < 9，实际 " + stats.userMessages)
+  }
+
+  // 2. keepRecentSteps=0 且 chunkSteps=triggerSteps 时，Stage 1b 归档块保持纯前缀不变
+  resetCompactionTracker()
+  const zeroKeepOpts = {
+    enabled: true,
+    watermarks: { maxSteps: 50, triggerSteps: 50, chunkSteps: 50, keepRecentSteps: 0 },
+  }
+  const body2 = makeResponsesBody({ turns: 2, stepsPerTurn: 24, extraTurnSteps: { 2: 25 } })
+  const out2 = onRequest(body2, makeCtx({ options: zeroKeepOpts }))
+  assert.ok(out2)
+  const body3 = makeResponsesBody({ turns: 3, stepsPerTurn: 24, extraTurnSteps: { 2: 25, 3: 1 } })
+  const out3 = onRequest(body3, makeCtx({ options: zeroKeepOpts }))
+  assert.ok(out3)
+  assert.equal(
+    JSON.stringify(out2.input.slice(0, 3)),
+    JSON.stringify(out3.input.slice(0, 3)),
+    "keepRecentSteps=0 时新增第 3 轮不应导致 Chunk #1 边界漂移",
+  )
+
+  // 3. 首轮超 maxArchiveBytes 且仅 1 步时，Stage 1b 应向右补足并完成整轮封箱而非卡死
+  resetCompactionTracker()
+  const bigTurn1Body = makeResponsesBody({
+    turns: 7,
+    stepsPerTurn: 14,
+    extraTurnSteps: { 1: 0 },
+  })
+  bigTurn1Body.input[1].content[0].text += "\n" + "B".repeat(5000)
+  const bigTurn1Ctx = makeCtx({ options: { enabled: true, watermarks: { maxArchiveBytes: 1200 } } })
+  const bigTurn1Out = onRequest(bigTurn1Body, bigTurn1Ctx)
+  assert.ok(bigTurn1Out)
+  assert.ok(bigTurn1Ctx.state.sessionRollover.report.metrics.archiveChunkCount >= 1, "应产生整轮归档块而非卡死在首轮")
+  assert.ok(countResponsesStats(bigTurn1Out).modelTurns < 90)
+
+  // 4. 跨代滚动剥离 mcp_call / code_interpreter_call 等服务端 item.id，且屏障前 user 轮次计入可见轮数
+  resetCompactionTracker()
+  const mcpBody = makeResponsesBody({ turns: 17, withCompaction: "ENC_V1" })
+  mcpBody.input.splice(1, 0, {
+    type: "message",
+    role: "user",
+    content: [{ type: "input_text", text: "Pre-barrier bootstrap user" }],
+  })
+  mcpBody.input.push({
+    type: "mcp_call",
+    id: "mcpr_server_123",
+    server_label: "docs",
+    name: "search",
+    arguments: "{}",
+    output: "ok",
+  })
+  const mcpCtx = makeCtx({ options: { enabled: true } })
+  const mcpOut = onRequest(mcpBody, mcpCtx)
+  assert.ok(mcpOut)
+  assert.equal(mcpCtx.state.sessionRollover.report.folded, true, "屏障前 1 轮 + 屏障后 17 轮 = 18 轮应触发折叠")
+  const retainedMcp = mcpOut.input.find((item) => item.type === "mcp_call")
+  assert.ok(retainedMcp)
+  assert.equal(retainedMcp.id, undefined, "跨代滚动应剥离 mcp_call 的服务端 id")
 })

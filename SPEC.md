@@ -51,7 +51,7 @@
 当单轮突发大量工具调用（如单轮 80~200 步，或 Anthropic `user-messages` 模式下单轮含 20+ 条 `tool_result` 消息）时：
 
 - 保留该轮原始 `user` 提示词不动；
-- 按前缀方向封入完整闭合的 `step_batch` 直到达到 `chunkSteps`（或 `chunkTurns`），并将只读归档文本 `<magpie_archived_tool_steps>`（及提取出的多模态附件）追加到该轮 `user` 消息的内容块尾部；
+- 按前缀方向封入完整闭合的 `step_batch` 直到达到 `chunkSteps`（或 `chunkTurns`），并将只读归档文本 `<archived_tool_steps>`（及提取出的多模态附件）追加到该轮 `user` 消息的内容块尾部；
 - 该设计在 Responses、Anthropic、Chat 三种协议下均满足：
   - **不增加任何额外用户轮次**；
   - **不破坏严格的 `user / assistant` 角色交替**；

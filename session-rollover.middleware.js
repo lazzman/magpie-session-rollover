@@ -16,6 +16,8 @@ import {
 import { isPlainObject } from "./lib/hash.js"
 import { runSessionRollover } from "./lib/engine.js"
 
+let nextLogSeq = 0
+
 function ensureState(ctx) {
   if (!ctx || !isPlainObject(ctx.state)) return null
   if (!isPlainObject(ctx.state.sessionRollover)) {
@@ -24,20 +26,53 @@ function ensureState(ctx) {
   return ctx.state.sessionRollover
 }
 
-function logReport(policy, phase, report) {
+function nonNegInt(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function normalizeUsageMetrics(usage) {
+  if (!isPlainObject(usage)) return null
+  const inputTokens = nonNegInt(usage.input_tokens ?? usage.prompt_tokens)
+  const outputTokens = nonNegInt(usage.output_tokens ?? usage.completion_tokens)
+  const cacheReadTokens = nonNegInt(
+    usage.cache_read_input_tokens ??
+      usage.input_tokens_details?.cached_tokens ??
+      usage.prompt_tokens_details?.cached_tokens,
+  )
+  const cacheWriteTokens = nonNegInt(usage.cache_creation_input_tokens)
+  const out = {}
+  if (inputTokens !== null) out.inputTokens = inputTokens
+  if (outputTokens !== null) out.outputTokens = outputTokens
+  if (cacheReadTokens !== null) out.cacheReadTokens = cacheReadTokens
+  if (cacheWriteTokens !== null) out.cacheWriteTokens = cacheWriteTokens
+  return Object.keys(out).length > 0 ? out : null
+}
+
+function logReport(policy, phase, report, seq = null) {
   if (!policy || !policy.log || !report) return
   if (typeof console !== "undefined" && typeof console.log === "function") {
-    console.log(
-      "[session-rollover]",
-      JSON.stringify({
-        phase,
-        ...report,
-      }),
-    )
+    const payload = {
+      phase,
+      ...report,
+    }
+    if (seq !== null) payload.seq = seq
+    console.log("[session-rollover]", JSON.stringify(payload))
+  }
+}
+
+function logFailOpen(shouldLog, hookName, providerId, error) {
+  if (!shouldLog) return
+  if (typeof console !== "undefined" && typeof console.log === "function") {
+    const safeProvider =
+      typeof providerId === "string" && providerId
+        ? "[" + providerId.replace(/[\r\n\]]/g, "").slice(0, 200) + "]"
+        : ""
+    console.log("[session-rollover] fail-open " + hookName + safeProvider + ":", error && error.message)
   }
 }
 
 export function onRequest(body, ctx) {
+  let resolvedPolicy = null
   try {
     const rawOptions = ctx?.options
     const optionErr = validateOptions(rawOptions)
@@ -54,30 +89,38 @@ export function onRequest(body, ctx) {
     }
 
     const policy = resolvePolicy(rawOptions, null)
+    resolvedPolicy = policy
     const modelId = String(body?.model ?? ctx?.model ?? "")
     if (!matchesPolicyScope(policy, ctx, modelId)) {
       return
     }
 
     const result = runSessionRollover(body, ctx, policy, "global")
+    const seq = policy.log && result.report ? ++nextLogSeq : null
     const state = ensureState(ctx)
     if (state) {
       state.appliedAt = "request"
+      state.log = Boolean(policy.log)
+      state.logSeq = seq
       state.report = result.report
     }
-    logReport(policy, "request", result.report)
+    logReport(policy, "request", result.report, seq)
     return result.modified ? result.body : undefined
   } catch (error) {
-    if (ctx?.options?.log && typeof console !== "undefined" && typeof console.log === "function") {
-      console.log("[session-rollover] fail-open onRequest:", error && error.message)
-    }
+    logFailOpen(resolvedPolicy ? resolvedPolicy.log : Boolean(ctx?.options?.log), "onRequest", "", error)
     return
   }
 }
 
 export function onProvider(body, ctx) {
+  let resolvedPolicy = null
+  let currentProviderId = ""
   try {
     const rawOptions = ctx?.options
+    const provider = ctx?.provider
+    const providerId = typeof provider?.id === "string" ? provider.id : ""
+    currentProviderId = providerId
+
     if (validateOptions(rawOptions)) {
       return
     }
@@ -87,8 +130,6 @@ export function onProvider(body, ctx) {
       return
     }
 
-    const provider = ctx?.provider
-    const providerId = typeof provider?.id === "string" ? provider.id : ""
     const scoped = hasProviderPolicies(rawOptions)
     if (scoped && !providerId) {
       return
@@ -96,6 +137,7 @@ export function onProvider(body, ctx) {
 
     const override = scoped ? findProviderOverride(providerId, rawOptions) : null
     const policy = resolvePolicy(rawOptions, override)
+    resolvedPolicy = policy
     const modelId = String(provider?.model ?? body?.model ?? ctx?.model ?? "")
     const fullModelId = providerId && modelId && !modelId.includes("/") ? providerId + "/" + modelId : modelId
 
@@ -104,17 +146,23 @@ export function onProvider(body, ctx) {
     }
 
     const result = runSessionRollover(body, ctx, policy, providerId || "global")
+    const seq = policy.log && result.report ? ++nextLogSeq : null
     if (state) {
       state.appliedAt = "provider"
       state.providerId = providerId || null
+      state.log = Boolean(policy.log)
+      state.logSeq = seq
       state.report = result.report
     }
-    logReport(policy, "provider", result.report)
+    logReport(policy, "provider", result.report, seq)
     return result.modified ? result.body : undefined
   } catch (error) {
-    if (ctx?.options?.log && typeof console !== "undefined" && typeof console.log === "function") {
-      console.log("[session-rollover] fail-open onProvider:", error && error.message)
-    }
+    logFailOpen(
+      resolvedPolicy ? resolvedPolicy.log : Boolean(ctx?.options?.log),
+      "onProvider",
+      currentProviderId,
+      error,
+    )
     return
   }
 }
@@ -126,6 +174,22 @@ export function onResponse(body, ctx) {
     const usage = body?.usage ?? body?.response?.usage ?? body?.message?.usage
     if (isPlainObject(usage)) {
       state.lastUsage = usage
+      if (state.log && typeof console !== "undefined" && typeof console.log === "function") {
+        const normalized = normalizeUsageMetrics(usage)
+        if (normalized) {
+          console.log(
+            "[session-rollover]",
+            JSON.stringify({
+              phase: "response",
+              protocol: state.report.protocol,
+              provider: state.report.provider,
+              generationTag: state.report.generationTag,
+              seq: state.logSeq ?? null,
+              usage: normalized,
+            }),
+          )
+        }
+      }
     }
   } catch {
     return
