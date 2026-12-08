@@ -21,17 +21,21 @@
 
 插件自带 Magpie 原生配置页（`page/`），安装后可在 Magpie 侧栏「会话折叠」中直接可视化管理：
 
-- 自动拉取本机 Magpie 渠道列表（如 `xingchiapi`），按渠道单独开关与覆盖水位，无需手写 JSON；
+- 自动拉取本机 Magpie 渠道列表，按渠道单独开关与覆盖水位，无需手写 JSON；
 - 通过诊断日志面板查看本插件的折叠、计数与会话切换记录，支持按渠道筛选和展开详情，手机页面经 Magpie 本机服务安全转发；
 - 内置大白话「1 轮 vs 1 步」概念速览与具体示例，主界面只需选择预设或填写「渠道轮次上限 / AI 执行步数上限」两个数字即可自动推算安全折叠时机，并实时展示进度条与中文效果预览；
 - 触发阈值、分箱大小、保留条数、步数算法与协议清洗项默认折叠收进高级区，实时校验水位约束，保存后热加载立即生效。
 
 ## 安装与启用
 
-### 1. 安装本地插件到 Magpie
+### 1. 安装插件到 Magpie
 
 ```bash
-magpie plugin add /Users/lazzman/Downloads/magpie/magpie-middleware-session-rollover
+# 从 GitHub 安装
+magpie plugin add github:lazzman/magpie-session-rollover
+
+# 或本地开发目录安装
+magpie plugin add /path/to/magpie-session-rollover
 ```
 
 ### 2. 按渠道配置水位（推荐）
