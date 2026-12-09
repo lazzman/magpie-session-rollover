@@ -7,11 +7,20 @@ import { countResponsesStats, makeAnthropicBody, makeCtx, makeResponsesBody } fr
 test("Codex 远端加密压缩：完整保留 compaction barrier 并自动轮换会话键分代", () => {
   resetCompactionTracker()
 
-  // 1. /responses/compact 请求默认原样放行
+  // 1. /responses/compact 默认随水位折叠防撞限；显式开启 respectCompactEndpoint 时原样放行
   const compactReq = makeResponsesBody({ turns: 18 })
   const compactCtx = makeCtx({ path: "/v1/responses/compact", options: { enabled: true } })
-  assert.equal(onRequest(compactReq, compactCtx), undefined)
-  assert.equal(compactCtx.state.sessionRollover.report.skipped, "compact-endpoint")
+  const compactOut = onRequest(compactReq, compactCtx)
+  assert.ok(compactOut, "默认不放行 /responses/compact，超水位时应先折叠防止撞上限")
+  assert.equal(compactCtx.state.sessionRollover.report.folded, true)
+  assert.ok(countResponsesStats(compactOut).userMessages < 18)
+
+  const respectCtx = makeCtx({
+    path: "/v1/responses/compact",
+    options: { enabled: true, compaction: { respectCompactEndpoint: true } },
+  })
+  assert.equal(onRequest(compactReq, respectCtx), undefined)
+  assert.equal(respectCtx.state.sessionRollover.report.skipped, "compact-endpoint")
 
   // 2. 压缩后首轮：仅 1 轮，但带有加密 compaction 块 → 不折叠，自动轮换 prompt_cache_key
   const postCompact1 = makeResponsesBody({

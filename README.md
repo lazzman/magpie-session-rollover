@@ -120,7 +120,7 @@ magpie plugin options magpie-middleware-session-rollover '{
 | :--- | :---: | :--- |
 | `compaction.detectClientCompaction` | `true` | 启用客户端手动/自动压缩检测 |
 | `compaction.preserveCompactionItems` | `true` | 原样保留 Codex 加密 `compaction` 屏障 |
-| `compaction.respectCompactEndpoint` | `true` | 放行 `/responses/compact` 端点不做折叠 |
+| `compaction.respectCompactEndpoint` | `false` | 设为 `true` 时放行 `/responses/compact` 端点不做折叠；默认关闭，超水位时先折叠再压缩防撞限 |
 | `compaction.trackInMemory` | `true` | 在同一沙箱实例内通过 LRU 追踪自定义格式压缩 |
 | `compaction.summaryPatterns` | `[]` | 自定义客户端压缩摘要关键词列表 |
 | `sessionKey.rotate` | `"on-epoch-or-compact"` | 可选 `"always-scoped"` / `"on-epoch-or-compact"` / `"on-epoch"` / `"never"` |

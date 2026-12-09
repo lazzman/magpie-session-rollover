@@ -70,7 +70,7 @@
 
 1. **压缩触发前夕**：本地摘要请求本身携带的文字与执行记录经过无损折叠后以低轮次发往上游，避免在压缩前夕先撞 `session_turn_limit_exceeded`；内联媒体则遵循 `archive.media`（默认省略历史 Base64 字节）。
 2. **压缩完成后的识别（三重互补信号）**：
-   - **信号 1（Codex 远端加密压缩）**：检测 `input` 中 `type === "compaction"` / `compaction_summary` 条目；将其作为不可折叠屏障原样保留，并对全部密文负载做 SHA-256 短哈希，生成 `c{count}-{hash}` 作用域。`/responses/compact` 端点默认原样放行。
+   - **信号 1（Codex 远端加密压缩）**：检测 `input` 中 `type === "compaction"` / `compaction_summary` 条目；将其作为不可折叠屏障原样保留，并对全部密文负载做 SHA-256 短哈希，生成 `c{count}-{hash}` 作用域。`/responses/compact` 端点默认按水位折叠防撞限，按需可通过 `compaction.respectCompactEndpoint: true` 原样放行。
    - **信号 2（本地文本压缩摘要）**：剥离 `<environment_context>`、`# AGENTS.md instructions`、`<permissions instructions>` 等客户端引导模板噪声后，对首条实质性 `user` 消息匹配内置摘要特征（Claude Code、Codex、OpenCode、通用中英文摘要）及用户自定义 `compaction.summaryPatterns`。
    - **信号 3（有界内存 LRU 追踪）**：当同一 `moejs` 实例跨请求存活时，按 `(providerScope, baseSessionKey)` 维护最多 256 条会话起点记录；即使客户端使用未知自定义格式重写首轮摘要，只要 `originHash` 发生跳变即递增重置代数 `r{gen}-{originHash}`。
 3. **纯无状态兜底模式**：将 `sessionKey.rotate` 设为 `"always-scoped"` 后，从首轮起会话键即绑定 `originHash`，即使不依赖内存态或关键词匹配，任何客户端压缩/重写首轮都会自动获得全新上游会话键；且未跨代未压缩时不会清洗 `reasoning`。

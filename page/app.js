@@ -128,7 +128,7 @@
     compaction: {
       detectClientCompaction: true,
       preserveCompactionItems: true,
-      respectCompactEndpoint: true,
+      respectCompactEndpoint: false,
       trackInMemory: true,
       summaryPatterns: [],
     },

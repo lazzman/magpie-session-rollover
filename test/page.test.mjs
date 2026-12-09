@@ -47,6 +47,11 @@ test("page/app.js 默认值、自动推算水位、预设与后端配置校验�
     JSON.parse(JSON.stringify(DEFAULT_CONFIG.archive))
   )
   assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.DEFAULTS.compaction)),
+    JSON.parse(JSON.stringify(DEFAULT_CONFIG.compaction))
+  )
+  assert.equal(DEFAULT_CONFIG.compaction.respectCompactEndpoint, false)
+  assert.deepEqual(
     JSON.parse(JSON.stringify(logic.ARCHIVE_PROMPT_PRESETS)),
     JSON.parse(JSON.stringify(ARCHIVE_PROMPT_PRESETS)),
     "前后端折叠提示词预设内容必须保持严格一致",
