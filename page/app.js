@@ -913,7 +913,12 @@
     undo: null,
     scopeAction: null,
     recovery: null,
+    recoveryOptions: [],
+    recoveredDraftId: null,
+    recoveredDraftValue: null,
     draftStorageFailed: false,
+    draftReadFailed: false,
+    draftStoragePending: false,
     scope: GLOBAL_SCOPE,
     providers: [],
     copyTargets: [],
@@ -934,6 +939,10 @@
   }
 
   var draftStorageKey = "session-rollover-draft:v1:" + location.pathname
+  var draftStorage = globalThis.createRolloverDraftStorage(draftStorageKey)
+  var draftWriteQueue = Promise.resolve()
+  var draftWriteRevision = 0
+  var lastDraftSignature = null
   var unloadGuardActive = false
 
   function guardUnsavedDraft(event) {
@@ -943,21 +952,49 @@
 
   function persistDraft() {
     if (!state.configLoaded || state.recovery) return
-    try {
-      if (state.dirty) {
-        sessionStorage.setItem(draftStorageKey, JSON.stringify({
-          version: 1,
-          base: state.savedSnapshot,
-          doc: state.doc,
-          scope: state.scope,
-          updatedAt: new Date().toISOString(),
-        }))
-      } else {
-        sessionStorage.removeItem(draftStorageKey)
+    var signature = state.dirty ? JSON.stringify({ base: state.savedSnapshot, doc: state.doc, scope: state.scope }) : null
+    if (signature === lastDraftSignature) return
+    lastDraftSignature = signature
+    var value = signature ? JSON.stringify(Object.assign({ version: 1, updatedAt: new Date().toISOString() }, JSON.parse(signature))) : null
+    var recoveredDraftId = state.recoveredDraftId
+    var recoveredDraftValue = state.recoveredDraftValue
+    var revision = ++draftWriteRevision
+    state.draftStoragePending = true
+    draftWriteQueue = draftWriteQueue.then(async function () {
+      if (revision !== draftWriteRevision) return
+      var failed = false
+      try {
+        if (value) await draftStorage.write(value)
+        else await draftStorage.remove()
+        if (value && recoveredDraftId) {
+          await draftStorage.remove(recoveredDraftId, recoveredDraftValue)
+          if (state.recoveredDraftId === recoveredDraftId) {
+            state.recoveredDraftId = null
+            state.recoveredDraftValue = null
+          }
+        }
+      } catch {
+        failed = true
       }
-      state.draftStorageFailed = false
+      if (revision === draftWriteRevision) {
+        state.draftStorageFailed = failed
+        state.draftStoragePending = false
+        updateDerivedUi()
+      }
+    })
+  }
+
+  async function readStoredDrafts() {
+    try {
+      var drafts = await draftStorage.readAll()
+      state.recoveryOptions = drafts.map(function (entry) {
+        var draft = parseStoredDraft(entry.value)
+        return draft ? Object.assign(draft, { storedId: entry.id, storedValue: entry.value }) : null
+      }).filter(Boolean)
+      state.recovery = state.recoveryOptions[0] || null
+      state.draftReadFailed = false
     } catch {
-      state.draftStorageFailed = true
+      state.draftReadFailed = true
     }
   }
 
@@ -1004,10 +1041,22 @@
     $("draftRecovery").hidden = !recovery
     if (!recovery) return
     var baseChanged = configSignature(JSON.parse(recovery.base)) !== configSignature(state.savedDoc)
-    $("draftRecoveryDescription").textContent = "本标签页在 " + formatTimestamp(recovery.updatedAt) + " 留有草稿。"
+    $("draftRecoveryDescription").textContent = (draftStorage.kind === "service" ? "本机插件后台在 " : "本标签页在 ") + formatTimestamp(recovery.updatedAt) + " 留有草稿。"
       + (baseChanged ? "Magpie 配置此后已变化，恢复会载入旧草稿，请检查后再保存。" : "恢复后仍需点击保存才会生效。")
+      + (draftStorage.kind === "service" ? "临时备份最多保留 24 小时，重启插件后台即清除；也可能来自另一个标签页，恢复会创建独立副本。" : "")
+    $("draftRecoveryChoice").hidden = state.recoveryOptions.length < 2
+    var select = $("draftRecoverySelect")
+    select.textContent = ""
+    state.recoveryOptions.forEach(function (draft, index) {
+      var option = document.createElement("option")
+      option.value = String(index)
+      option.textContent = formatTimestamp(draft.updatedAt) + " · " + scopeLabel(draft.scope)
+      select.appendChild(option)
+    })
+    select.value = String(state.recoveryOptions.indexOf(recovery))
     $("restoreDraftButton").disabled = state.saving || state.loading
     $("discardStoredDraftButton").disabled = state.saving || state.loading
+    $("draftRecoverySelect").disabled = state.saving || state.loading
   }
 
   function requestScopeAction(type) {
@@ -1279,6 +1328,7 @@
     $("reloadButton").hidden = !isSettings
     $("pageFooter").hidden = !isSettings && !state.dirty && !state.validationError && !state.undo
     $("resetScopeButton").hidden = !isSettings
+    $("discardEditsButton").hidden = !state.dirty
     $("undoScopeButton").hidden = !state.undo
     $("configuredProvidersPanel").hidden = !isSettings || !Object.keys(state.doc.providers).length
     $("draftChanges").hidden = !isSettings || !state.changedScopes.length
@@ -1290,6 +1340,9 @@
     $("scopeMeta").textContent = isSettings
       ? state.scope === GLOBAL_SCOPE ? "全局默认 · " + (state.doc.enabled ? "折叠已开" : "折叠已关") + unsaved : (hasOverride ? "独立设置" : "继承全局") + " · " + (getActivePolicy().enabled ? "折叠已开" : "折叠已关") + unsaved
       : state.scope === GLOBAL_SCOPE ? "统计所有渠道的最近请求" : "当前查看：" + state.scope
+    $("providerHint").textContent = state.scope === GLOBAL_SCOPE
+      ? "全局设置影响所有继承渠道。建议保持关闭，仅配置受限渠道。"
+      : "仅编辑当前渠道的草稿；保存后生效，其他渠道沿用各自设置。"
   }
 
   function navigateToView(hash) {
@@ -1324,7 +1377,7 @@
       return id + ":" + (ov && ov.enabled ? "1" : "0")
     }).join(",")
     var knownSig = state.providers.map(function (item) { return item.id + ":" + item.name }).join(",")
-    return state.scope + "|" + (state.doc.enabled ? "1" : "0") + "|" + (state.saving || state.loading ? "1" : "0") + "|" + configuredSig + "|" + knownSig + "|" + getChangedScopes(state.doc, state.savedDoc).join(",")
+    return state.scope + "|" + $("providerSearch").value + "|" + (state.doc.enabled ? "1" : "0") + "|" + (state.saving || state.loading ? "1" : "0") + "|" + configuredSig + "|" + knownSig + "|" + getChangedScopes(state.doc, state.savedDoc).join(",")
   }
 
   function renderProviderSelect(force) {
@@ -1351,6 +1404,14 @@
     globalOpt.value = GLOBAL_SCOPE
     globalOpt.textContent = "全局默认（" + (state.doc.enabled ? "已开启" : "已关闭") + "）" + (changedScopes.includes(GLOBAL_SCOPE) ? " · 待保存" : "")
     select.appendChild(globalOpt)
+    var query = $("providerSearch").value.trim().toLocaleLowerCase()
+    var groups = ["独立配置", "继承全局"].map(function (label) {
+      var group = document.createElement("optgroup")
+      group.label = label
+      select.appendChild(group)
+      return group
+    })
+    var matches = 0
 
     Array.from(known.values())
       .sort(function (a, b) {
@@ -1360,6 +1421,9 @@
         return a.id.localeCompare(b.id)
       })
       .forEach(function (item) {
+        var match = !query || (item.id + " " + item.name).toLocaleLowerCase().includes(query)
+        if (match) matches++
+        if (!match && item.id !== state.scope) return
         var opt = document.createElement("option")
         opt.value = item.id
         var hasOv = Object.prototype.hasOwnProperty.call(state.doc.providers, item.id)
@@ -1367,11 +1431,12 @@
         var enabled = mergePolicy(state.doc, ov).enabled
         var tag = (hasOv ? " · 独立" : " · 继承") + (enabled ? "已启用" : "已关闭")
         var label = item.name && item.name !== item.id ? item.id + "（" + item.name + "）" : item.id
-        opt.textContent = label + tag + (changedScopes.includes(item.id) ? " · 待保存" : "")
-        select.appendChild(opt)
+        opt.textContent = label + tag + (changedScopes.includes(item.id) ? " · 待保存" : "") + (!match ? " · 当前选择" : "")
+        groups[hasOv ? 0 : 1].appendChild(opt)
       })
 
     select.value = state.scope
+    $("providerSearchStatus").textContent = query ? (matches ? "匹配 " + matches + " 个渠道；保留当前选择和全局入口" : "无匹配渠道；可清除筛选，当前选择不变") : ""
     renderConfiguredChips(known)
     renderProviderCopyTargets(known)
   }
@@ -1473,7 +1538,7 @@
       btn.dataset.active = matched && btn.dataset.preset === matched ? "true" : "false"
       btn.setAttribute("aria-pressed", String(Boolean(matched && btn.dataset.preset === matched)))
     })
-    $("wmCustomBadge").hidden = !isAdvancedWatermarksCustomized(wm)
+    $("wmCustomBadge").textContent = isAdvancedWatermarksCustomized(wm) ? "已自定义" : "使用推荐值"
   }
 
   function renderPolicySummaries(policy) {
@@ -1820,11 +1885,13 @@
   }
 
   function setConfigBusy() {
-    var busy = state.saving || state.loading || Boolean(state.recovery)
+    var busy = state.saving || state.loading || Boolean(state.recovery) || state.draftReadFailed
     $("formFieldset").disabled = busy || !state.configLoaded
     $("formFieldset").setAttribute("aria-busy", String(busy))
     $("providerSelect").disabled = busy || !state.configLoaded
+    $("providerSearch").disabled = busy || !state.configLoaded
     $("reloadButton").disabled = busy
+    $("discardEditsButton").disabled = busy
     $("removeProviderBtn").disabled = busy
     $("resetScopeButton").disabled = busy || !state.configLoaded
     $("undoScopeButton").disabled = busy || !state.undo
@@ -1851,37 +1918,48 @@
     }
     persistDraft()
     renderProviderSelect()
+    $("footerScope").textContent = "当前编辑：" + scopeLabel(state.scope)
+    $("retryDraftBackupButton").hidden = !state.draftReadFailed && (!state.draftStorageFailed || !state.dirty)
+    $("retryDraftBackupButton").disabled = state.saving || state.loading || Boolean(state.recovery)
+    $("retryDraftBackupButton").textContent = state.draftReadFailed ? "重试查找草稿" : "重试备份"
 
-    var canSave = state.configLoaded && state.dirty && !state.saving && !state.loading && !state.validationError && !state.recovery
+    var canSave = state.configLoaded && state.dirty && !state.saving && !state.loading && !state.validationError && !state.recovery && !state.draftReadFailed
     $("saveTopButton").disabled = !canSave
     $("saveBottomButton").disabled = !canSave
+    setSaveButtonsBusy(state.saving)
     setConfigBusy()
     renderValidation()
 
     if (state.recovery) {
-      showBanner("", "")
-      setFooterStatus("发现未保存草稿，请先选择恢复或丢弃")
+      showBanner(state.notice ? state.notice.text : "", state.notice ? state.notice.tone : "")
+      setFooterStatus(state.notice && state.notice.tone === "error" ? state.notice.text : "发现未保存草稿，请先选择恢复或丢弃")
+    } else if (state.draftReadFailed) {
+      showBanner("未能检查旧草稿。当前配置已载入，请重试查找后再继续编辑。", "error")
+      setFooterStatus("草稿恢复检查失败，请重试查找草稿")
     } else if (state.validationError) {
       showBanner(state.revealValidation ? state.validationError.message : "", "error")
       setFooterStatus("存在配置错误，点击「定位错误」修正后保存")
     } else if (state.saving || state.loading) {
       setFooterStatus(state.saving ? "正在保存，完成前暂不能编辑…" : "正在读取配置，原有草稿会保留至读取成功…")
+    } else if (state.dirty && (state.draftStorageFailed || state.draftStoragePending)) {
+      showBanner(state.notice ? state.notice.text : "", state.notice ? state.notice.tone : "")
+      setFooterStatus(state.draftStorageFailed ? "草稿备份失败，请重试或保存后离开" : "正在备份草稿，离开前请稍候")
     } else if (state.notice) {
       showBanner(state.notice.text, state.notice.tone)
-      setFooterStatus(state.notice.footer || (state.dirty ? "有未保存更改，点击「保存配置」立即生效" : "配置已同步至 Magpie（保存后对下一条请求立即生效）"))
+      setFooterStatus(state.notice.footer || (state.dirty ? "有未保存更改，点击「保存配置」立即生效" : "已载入 Magpie 当前配置，无需再次保存"))
     } else if (state.dirty) {
       showBanner("", "")
-      setFooterStatus(state.changedScopes.length + " 个范围待保存" + (state.draftStorageFailed ? " · 浏览器无法备份，离开前请保存" : " · 已备份至本标签页，刷新可恢复"))
+      setFooterStatus(state.changedScopes.length + " 个范围待保存" + (state.draftStorageFailed ? " · 备份失败，请重试或保存后离开" : state.draftStoragePending ? " · 正在备份，离开前请稍候" : draftStorage.kind === "service" ? " · 已临时备份，刷新可恢复；重启后台清除" : " · 已备份至本标签页，刷新可恢复"))
     } else {
       showBanner("", "")
-      setFooterStatus("配置已同步至 Magpie（保存后对下一条请求立即生效）")
+      setFooterStatus("已载入 Magpie 当前配置，无需再次保存")
     }
     renderPageView()
   }
 
   function setSaveButtonsBusy(isBusy) {
     [$("saveTopButton"), $("saveBottomButton")].forEach(function (button) {
-      button.textContent = isBusy ? "正在保存…" : "保存配置"
+      button.textContent = isBusy ? "正在保存…" : state.changedScopes.length ? "保存全部 " + state.changedScopes.length + " 个范围" : "保存配置"
       if (isBusy) button.setAttribute("aria-busy", "true")
       else button.removeAttribute("aria-busy")
     })
@@ -1889,7 +1967,7 @@
 
   function commitFormToDoc() {
     if (state.saving || state.loading || !state.configLoaded) return
-    if (state.recovery) return
+    if (state.recovery || state.draftReadFailed) return
     state.notice = null
     state.undo = null
     var nextPolicy = readFormPolicy()
@@ -2565,6 +2643,25 @@
   }
 
   function bindEvents() {
+    $("providerSearch").addEventListener("input", function () { renderProviderSelect() })
+    $("retryDraftBackupButton").addEventListener("click", async function () {
+      if (state.saving || state.loading || state.recovery) return
+      if (state.draftReadFailed) {
+        state.loading = true
+        updateDerivedUi()
+        await readStoredDrafts()
+        state.loading = false
+        updateDerivedUi()
+        return
+      }
+      lastDraftSignature = undefined
+      persistDraft()
+      updateDerivedUi()
+    })
+    $("draftRecoverySelect").addEventListener("change", function (event) {
+      state.recovery = state.recoveryOptions[Number(event.target.value)] || state.recovery
+      renderDraftRecovery()
+    })
     addEventListener("hashchange", navigatePage)
     addEventListener("popstate", navigatePage)
     document.querySelectorAll(".page-nav a, a.diagnostics-link, a[href='#performancePanel']").forEach(function (link) {
@@ -2661,6 +2758,8 @@
     })
     $("restoreDraftButton").addEventListener("click", function () {
       if (!state.recovery || state.saving || state.loading) return
+      state.recoveredDraftId = draftStorage.kind === "service" ? state.recovery.storedId : null
+      state.recoveredDraftValue = state.recovery.storedValue
       state.doc = normalizeDocument(state.recovery.doc)
       state.scope = state.recovery.scope
       state.recovery = null
@@ -2671,9 +2770,29 @@
       renderAll()
       $("providerSelect").focus()
     })
-    $("discardStoredDraftButton").addEventListener("click", function () {
+    $("discardStoredDraftButton").addEventListener("click", async function () {
       if (state.saving || state.loading) return
-      state.recovery = null
+      var selectedRecovery = state.recovery
+      state.loading = true
+      updateDerivedUi()
+      try {
+        var removed = await draftStorage.remove(selectedRecovery && selectedRecovery.storedId, selectedRecovery && selectedRecovery.storedValue)
+        if (!removed) {
+          await readStoredDrafts()
+          state.loading = false
+          state.notice = { text: "草稿已在其他页面更新，已保留并重新读取，请重新选择。", tone: "error" }
+          updateDerivedUi()
+          return
+        }
+      } catch {
+        state.loading = false
+        state.notice = { text: "丢弃备份失败，原草稿仍保留，请重试。", tone: "error" }
+        updateDerivedUi()
+        return
+      }
+      state.loading = false
+      state.recoveryOptions = state.recoveryOptions.filter(function (draft) { return draft !== selectedRecovery })
+      state.recovery = state.recoveryOptions[0] || null
       persistDraft()
       state.notice = { text: "已丢弃旧草稿，继续使用 Magpie 中的配置。", tone: "success" }
       updateDerivedUi()
@@ -2758,12 +2877,14 @@
 
     $("saveTopButton").addEventListener("click", saveOptions)
     $("saveBottomButton").addEventListener("click", saveOptions)
-    $("reloadButton").addEventListener("click", function () {
+    function requestReload() {
       if (state.saving || state.loading) return
       if (!state.dirty) { loadAll(); return }
       $("discardDraftDialog").returnValue = ""
       $("discardDraftDialog").showModal()
-    })
+    }
+    $("reloadButton").addEventListener("click", requestReload)
+    $("discardEditsButton").addEventListener("click", requestReload)
     $("discardDraftDialog").addEventListener("close", function () {
       var discard = $("discardDraftDialog").returnValue === "discard"
       $("discardDraftDialog").returnValue = ""
@@ -2845,13 +2966,7 @@
       state.savedSnapshot = JSON.stringify(state.doc)
       state.savedDoc = clone(state.doc)
       state.undo = null
-      if (!state.configLoaded) {
-        try {
-          state.recovery = parseStoredDraft(sessionStorage.getItem(draftStorageKey))
-        } catch {
-          state.draftStorageFailed = true
-        }
-      }
+      if (!state.configLoaded || state.draftReadFailed) await readStoredDrafts()
       state.configLoaded = true
       state.revealValidation = true
       renderAll()
@@ -2865,7 +2980,7 @@
   }
 
   async function saveOptions() {
-    if (state.saving || state.loading || !state.configLoaded || state.validationError || state.recovery) return
+    if (state.saving || state.loading || !state.configLoaded || state.validationError || state.recovery || state.draftReadFailed) return
     if (!globalThis.magpie || !globalThis.magpie.options) {
       state.notice = { text: "请在 Magpie 客户端内打开此页面以保存配置。", tone: "error", footer: "当前处于离线预览模式" }
       updateDerivedUi()

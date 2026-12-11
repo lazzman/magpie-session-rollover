@@ -122,3 +122,23 @@ test("概念示例、继承与待保存状态均由当前策略渲染，不再�
   assert.ok(app.includes('changedScopes.includes(item.id) ? " · 待保存"'))
   assert.ok(!app.includes('state.doc.providers[state.scope] = { enabled: true }'))
 })
+
+test("主渠道查找保留当前范围，全局风险和高级帮助在窄屏及辅助技术下保持可达", () => {
+  const app = fs.readFileSync(new URL("../page/app.js", import.meta.url), "utf8")
+  const html = fs.readFileSync(new URL("../page/index.html", import.meta.url), "utf8")
+  const css = fs.readFileSync(new URL("../page/style.css", import.meta.url), "utf8")
+  assert.ok(html.includes('id="providerSearch"'))
+  assert.ok(app.includes('if (!match && item.id !== state.scope) return'))
+  assert.ok(app.includes('["独立配置", "继承全局"]'))
+  assert.ok(!css.includes('#providerHint,\n'))
+  assert.ok(app.includes('全局设置影响所有继承渠道'))
+  assert.ok(html.includes('id="footerScope"'))
+  assert.ok(app.includes('"保存全部 " + state.changedScopes.length'))
+  assert.ok(html.includes('id="discardEditsButton"'))
+  assert.ok(app.includes('$("discardEditsButton").addEventListener("click", requestReload)'))
+  assert.match(css, /#providerSearch,\s*\.provider-copy-panel input \{ font-size: max\(16px, 1em\)/)
+  for (const [field, help] of [["wmStepCountMode", "stepModeHint"], ["wmMaxArchiveChunks", "wmMaxArchiveChunksHelp"], ["wmMaxArchiveKB", "wmMaxArchiveKBHelp"], ...["wmTriggerTurns", "wmChunkTurns", "wmKeepRecentTurns", "wmTriggerSteps", "wmChunkSteps", "wmKeepRecentSteps"].map((field) => [field, field + "Help"])]) {
+    assert.match(html, new RegExp('id="' + field + '"[^>]*aria-describedby="' + help + '"'))
+    assert.ok(html.includes('id="' + help + '"'))
+  }
+})

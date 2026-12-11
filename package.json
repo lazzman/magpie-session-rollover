@@ -30,7 +30,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check session-rollover.middleware.js && node --check lib/hash.js && node --check lib/config.js && node --check lib/compaction.js && node --check lib/planner.js && node --check lib/archive.js && node --check lib/responses.js && node --check lib/anthropic.js && node --check lib/chat.js && node --check lib/engine.js && node --check page/app.js && node --check page/start.js && node --check page-service.js && node --check server/page-service.js && node --check server/diagnostics.js && node --check server/request-metrics.js",
+    "check": "node --check session-rollover.middleware.js && node --check lib/hash.js && node --check lib/config.js && node --check lib/compaction.js && node --check lib/planner.js && node --check lib/archive.js && node --check lib/responses.js && node --check lib/anthropic.js && node --check lib/chat.js && node --check lib/engine.js && node --check page/app.js && node --check page/draft-storage.js && node --check page/start.js && node --check page-service.js && node --check server/page-service.js && node --check server/diagnostics.js && node --check server/request-metrics.js",
     "test:moejs": "cd test/moejs && go test -count=1 -v ./..."
   },
   "magpie": {

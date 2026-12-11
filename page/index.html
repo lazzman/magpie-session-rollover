@@ -30,6 +30,10 @@
       <section class="draft-recovery" id="draftRecovery" aria-labelledby="draftRecoveryHeading" hidden>
         <h2 id="draftRecoveryHeading">发现未保存草稿</h2>
         <p id="draftRecoveryDescription"></p>
+        <label class="field" id="draftRecoveryChoice" hidden>
+          <span>选择要恢复的草稿</span>
+          <select id="draftRecoverySelect"></select>
+        </label>
         <div class="draft-recovery-actions">
           <button type="button" class="btn" id="discardStoredDraftButton">丢弃旧草稿</button>
           <button type="button" class="btn btn-primary" id="restoreDraftButton">恢复草稿</button>
@@ -50,6 +54,11 @@
             <span class="section-meta" id="scopeMeta" role="status">当前编辑：全局默认策略</span>
           </div>
           <div class="scope-bar">
+            <label class="field provider-search" data-settings-only>
+              <span>查找渠道</span>
+              <input type="search" id="providerSearch" placeholder="按渠道 ID 或名称筛选" aria-controls="providerSelect" aria-describedby="providerSearchStatus">
+              <span class="field-help" id="providerSearchStatus" role="status"></span>
+            </label>
             <div class="select-wrap">
               <select id="providerSelect" aria-label="选择配置作用范围">
                 <option value="__global__">全局默认（所有未单独配置的渠道）</option>
@@ -212,7 +221,7 @@
 
           <!-- 折叠高级微调参数：95% 用户无需展开 -->
           <details class="fold-panel wm-advanced" id="wmAdvancedPanel">
-            <summary class="summary-row"><span class="summary-title">高级微调：自定义何时开始打包、保留几条与步数算法（默认已自动配好）</span><span class="advanced-badge" id="wmCustomBadge" hidden>已自定义</span></summary>
+            <summary class="summary-row"><span class="summary-title">高级折叠参数</span><span class="advanced-badge" id="wmCustomBadge">使用推荐值</span></summary>
             <div class="fold-body">
               <div class="advanced-bar">
                 <p>未手动微调时随上限自动推荐；手动水位会保留。需要重新推算时点「恢复推荐值」。</p>
@@ -223,18 +232,18 @@
               <div class="wm-sub-grid">
                 <div class="field">
                   <label for="wmTriggerTurns">第几轮开始打包</label>
-                  <input type="number" id="wmTriggerTurns" min="2" max="1000" step="1">
-                  <p class="field-help">达到该轮时自动折叠，默认约上限的 90%（triggerTurns）</p>
+                  <input type="number" id="wmTriggerTurns" min="2" max="1000" step="1" aria-describedby="wmTriggerTurnsHelp">
+                  <p class="field-help" id="wmTriggerTurnsHelp">达到该轮时自动折叠，默认约上限的 90%（triggerTurns）</p>
                 </div>
                 <div class="field">
                   <label for="wmChunkTurns">每次打包最早几轮</label>
-                  <input type="number" id="wmChunkTurns" min="1" max="1000" step="1">
-                  <p class="field-help">将最早的若干轮打包进 1 条历史档案（chunkTurns）</p>
+                  <input type="number" id="wmChunkTurns" min="1" max="1000" step="1" aria-describedby="wmChunkTurnsHelp">
+                  <p class="field-help" id="wmChunkTurnsHelp">将最早的若干轮打包进 1 条历史档案（chunkTurns）</p>
                 </div>
                 <div class="field">
                   <label for="wmKeepRecentTurns">末尾保留最近几轮</label>
-                  <input type="number" id="wmKeepRecentTurns" min="1" max="100" step="1">
-                  <p class="field-help">最近几轮保持原样不打包（keepRecentTurns）</p>
+                  <input type="number" id="wmKeepRecentTurns" min="1" max="100" step="1" aria-describedby="wmKeepRecentTurnsHelp">
+                  <p class="field-help" id="wmKeepRecentTurnsHelp">最近几轮保持原样不打包（keepRecentTurns）</p>
                 </div>
               </div>
 
@@ -242,18 +251,18 @@
               <div class="wm-sub-grid">
                 <div class="field">
                   <label for="wmTriggerSteps">第几步开始打包</label>
-                  <input type="number" id="wmTriggerSteps" min="2" max="10000" step="1">
-                  <p class="field-help">累计达到此步数时自动折叠（triggerSteps）</p>
+                  <input type="number" id="wmTriggerSteps" min="2" max="10000" step="1" aria-describedby="wmTriggerStepsHelp">
+                  <p class="field-help" id="wmTriggerStepsHelp">累计达到此步数时自动折叠（triggerSteps）</p>
                 </div>
                 <div class="field">
                   <label for="wmChunkSteps">每次打包最早几步</label>
-                  <input type="number" id="wmChunkSteps" min="1" max="10000" step="1">
-                  <p class="field-help">把较早的操作记录无损打包进只读档案（chunkSteps）</p>
+                  <input type="number" id="wmChunkSteps" min="1" max="10000" step="1" aria-describedby="wmChunkStepsHelp">
+                  <p class="field-help" id="wmChunkStepsHelp">把较早的操作记录无损打包进只读档案（chunkSteps）</p>
                 </div>
                 <div class="field">
                   <label for="wmKeepRecentSteps">末尾保留最近几步</label>
-                  <input type="number" id="wmKeepRecentSteps" min="0" max="1000" step="1">
-                  <p class="field-help">保留最新几步工具结果供 AI 接着操作（keepRecentSteps）</p>
+                  <input type="number" id="wmKeepRecentSteps" min="0" max="1000" step="1" aria-describedby="wmKeepRecentStepsHelp">
+                  <p class="field-help" id="wmKeepRecentStepsHelp">保留最新几步工具结果供 AI 接着操作（keepRecentSteps）</p>
                 </div>
               </div>
 
@@ -261,7 +270,7 @@
               <div class="field" style="margin-bottom: 12px;">
                 <label for="wmStepCountMode">步数怎么算</label>
                 <div class="select-wrap">
-                  <select id="wmStepCountMode">
+                  <select id="wmStepCountMode" aria-describedby="stepModeHint">
                     <option value="model-turns">按 AI 回复次数算（推荐 · 对齐大多数渠道的 20 轮 / 100 步上限）</option>
                     <option value="tool-calls">按单个工具调用条数算（仅极少数逐条统计 tool_call 的渠道需要）</option>
                   </select>
@@ -275,13 +284,13 @@
               <div class="wm-sub-grid two-col">
                 <div class="field">
                   <label for="wmMaxArchiveChunks">历史档案最多保留几个</label>
-                  <input type="number" id="wmMaxArchiveChunks" min="1" max="32" step="1">
-                  <p class="field-help">超长对话超过此数量时，自动把旧档案合并（maxArchiveChunks）</p>
+                  <input type="number" id="wmMaxArchiveChunks" min="1" max="32" step="1" aria-describedby="wmMaxArchiveChunksHelp">
+                  <p class="field-help" id="wmMaxArchiveChunksHelp">超长对话超过此数量时，自动把旧档案合并（maxArchiveChunks）</p>
                 </div>
                 <div class="field">
                   <label for="wmMaxArchiveKB">单个档案体积上限（KB）</label>
-                  <input type="number" id="wmMaxArchiveKB" min="0" max="4096" step="16">
-                  <p class="field-help">超过后自动拆块；填 0 表示不限制体积（maxArchiveBytes）</p>
+                  <input type="number" id="wmMaxArchiveKB" min="0" max="4096" step="16" aria-describedby="wmMaxArchiveKBHelp">
+                  <p class="field-help" id="wmMaxArchiveKBHelp">超过后自动拆块；填 0 表示不限制体积（maxArchiveBytes）</p>
                 </div>
               </div>
             </div>
@@ -316,6 +325,7 @@
 
         <!-- 4. 历史档案中的图片与文件处理 -->
         <section class="card-section config-section">
+          <div class="section-head"><h2>历史档案内容</h2></div>
           <details class="fold-panel settings-disclosure">
             <summary id="archiveSettingsSummary">历史图片与附件 · 省略内联字节（推荐）</summary>
             <p class="hint">仅影响已折叠的旧历史，最近几轮始终保留原图。</p>
@@ -596,7 +606,8 @@
           </details>
 
           <details class="fold-panel" id="jsonPreviewDetails">
-            <summary>查看最终生效的完整 options JSON</summary>
+            <summary>完整配置 JSON（当前草稿，含所有渠道）</summary>
+            <p class="field-help">这里展示待保存的完整文档，不是当前渠道合并后的策略；点击保存后才会写入 Magpie。</p>
             <pre class="json-box" id="jsonPreview">{}</pre>
           </details>
         </section>
@@ -843,8 +854,13 @@
     </div>
 
     <footer class="page-footer" id="pageFooter" hidden>
-      <span class="footer-status" id="footerStatus" role="status" aria-live="polite">正在连接 Magpie…</span>
+      <div class="footer-context">
+        <span class="footer-scope" id="footerScope">当前编辑：全局默认</span>
+        <span class="footer-status" id="footerStatus" role="status" aria-live="polite">正在连接 Magpie…</span>
+      </div>
       <div class="footer-actions">
+        <button type="button" class="btn" id="retryDraftBackupButton" hidden>重试备份</button>
+        <button type="button" class="btn" id="discardEditsButton" hidden>放弃更改</button>
         <button type="button" class="btn" id="locateErrorButton" hidden>定位错误</button>
         <a class="btn" id="editSettingsLink" href="#settingsPanel" hidden>继续编辑</a>
         <button type="button" class="btn" id="resetScopeButton" disabled>恢复默认并关闭</button>
@@ -883,6 +899,7 @@
     </form>
   </dialog>
 
+  <script src="draft-storage.js" defer></script>
   <script src="start.js" defer></script>
 </body>
 </html>

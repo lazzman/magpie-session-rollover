@@ -7,10 +7,14 @@ import { readRequestMetrics } from "./request-metrics.js"
 const pageRoot = new URL("../page/", import.meta.url)
 const assets = new Map([
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/draft-storage.js", ["draft-storage.js", "text/javascript; charset=utf-8"]],
   ["/start.js", ["start.js", "text/javascript; charset=utf-8"]],
   ["/style.css", ["style.css", "text/css; charset=utf-8"]],
   ["/icon.svg", ["icon.svg", "image/svg+xml"]],
 ])
+const draftBodyLimit = 512 * 1024
+const draftLimit = 16
+const draftTtlMs = 24 * 60 * 60 * 1000
 
 function json(response, status, value) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" })
@@ -36,12 +40,58 @@ function isValidToken(provided, expectedBuf) {
   return timingSafeEqual(providedBuf, expectedBuf)
 }
 
-export async function startPageService({ port = 3491, readLogs = readDiagnosticLogs, readMetrics = readRequestMetrics } = {}) {
+function isDraftObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function isValidDraftValue(value) {
+  if (typeof value !== "string") return false
+  try {
+    const draft = JSON.parse(value)
+    if (!isDraftObject(draft) || draft.version !== 1 || typeof draft.base !== "string" || !isDraftObject(draft.doc) || !isDraftObject(draft.doc.providers)) return false
+    if (typeof draft.scope !== "string" || typeof draft.updatedAt !== "string") return false
+    const base = JSON.parse(draft.base)
+    return isDraftObject(base) && isDraftObject(base.providers)
+  } catch {
+    return false
+  }
+}
+
+function readDraftBody(request) {
+  return new Promise((resolve, reject) => {
+    request.once("error", reject)
+    if (Number(request.headers["content-length"]) > draftBodyLimit) {
+      request.resume()
+      reject(Object.assign(new Error("Draft body too large"), { status: 413 }))
+      return
+    }
+    let size = 0
+    const chunks = []
+    request.on("data", (chunk) => {
+      if (size > draftBodyLimit) return
+      size += chunk.length
+      if (size > draftBodyLimit) {
+        chunks.length = 0
+        reject(Object.assign(new Error("Draft body too large"), { status: 413 }))
+      } else {
+        chunks.push(chunk)
+      }
+    })
+    request.once("end", () => {
+      if (size > draftBodyLimit) return
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))) }
+      catch { reject(Object.assign(new Error("Invalid draft body"), { status: 400 })) }
+    })
+  })
+}
+
+export async function startPageService({ port = 3491, readLogs = readDiagnosticLogs, readMetrics = readRequestMetrics, now = Date.now } = {}) {
   const token = randomBytes(24).toString("hex")
   const tokenBuf = Buffer.from(token, "utf8")
   let boundPort = port
   let pendingRead
   const staticCache = new Map()
+  const drafts = new Map()
 
   async function readCachedStatic(filename, transform = null) {
     const fileUrl = new URL(filename, pageRoot)
@@ -75,6 +125,45 @@ export async function startPageService({ port = 3491, readLogs = readDiagnosticL
       return json(response, 200, { service: "magpie-session-rollover", version: 1 })
     }
     if (!sameServiceOrigin) return json(response, 403, { error: "禁止跨站读取。" })
+    if (url.pathname === "/api/drafts") {
+      response.setHeader("Access-Control-Allow-Origin", caller || origin)
+      response.setHeader("Vary", "Origin")
+      if (request.method === "OPTIONS") {
+        if (request.url.includes("?")) return json(response, 400, { error: "草稿接口不接受查询参数。" })
+        response.setHeader("Access-Control-Allow-Methods", "GET, PUT, DELETE")
+        response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Session-Rollover-Read")
+        response.writeHead(204)
+        return response.end()
+      }
+      if (!["GET", "PUT", "DELETE"].includes(request.method)) return json(response, 405, { error: "草稿接口仅允许读取、备份或移除指定草稿。" })
+      if (!isValidToken(request.headers["x-session-rollover-read"], tokenBuf)) return json(response, 403, { error: "请从配置面板访问草稿。" })
+      if (request.url.includes("?")) return json(response, 400, { error: "草稿接口不接受查询参数。" })
+      try {
+        const body = request.method === "GET" ? null : await readDraftBody(request)
+        if (request.method !== "GET" && (!isDraftObject(body) || typeof body.id !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(body.id))) return json(response, 400, { error: "草稿标识无效。" })
+        if (request.method === "PUT" && !isValidDraftValue(body.value)) return json(response, 400, { error: "草稿备份格式无效。" })
+        const timestamp = now()
+        for (const [id, draft] of drafts) {
+          if (Date.parse(draft.updatedAt) <= timestamp - draftTtlMs) drafts.delete(id)
+        }
+        if (request.method === "GET") return json(response, 200, { drafts: Array.from(drafts.values()).reverse().sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt)) })
+        if (request.method === "DELETE") {
+          if (body.expectedValue !== undefined && typeof body.expectedValue !== "string") return json(response, 400, { error: "草稿版本无效。" })
+          if (drafts.has(body.id) && body.expectedValue !== undefined && drafts.get(body.id).value !== body.expectedValue) return json(response, 409, { error: "草稿已在其他页面更新，请重新读取后操作。" })
+          drafts.delete(body.id)
+          return json(response, 200, { ok: true })
+        }
+        if (!drafts.has(body.id) && drafts.size >= draftLimit) return json(response, 409, { error: "草稿备份已达上限，请先移除不需要的草稿。" })
+        const draft = { id: body.id, value: body.value, updatedAt: new Date(timestamp).toISOString() }
+        drafts.delete(body.id)
+        drafts.set(body.id, draft)
+        return json(response, 200, { ok: true })
+      } catch (error) {
+        if (error?.status === 413) return json(response, 413, { error: "草稿请求不能超过 512 KiB。" })
+        if (error?.status === 400) return json(response, 400, { error: "草稿请求格式无效。" })
+        return json(response, 503, { error: "草稿备份暂时不可用。" })
+      }
+    }
     if (url.pathname === "/api/diagnostics") {
       response.setHeader("Access-Control-Allow-Origin", caller || origin)
       response.setHeader("Vary", "Origin")
@@ -116,6 +205,7 @@ export async function startPageService({ port = 3491, readLogs = readDiagnosticL
       response.end(await readCachedStatic(asset[0]))
     } catch { json(response, 500, { error: "页面暂时不可用。" }) }
   })
+  server.once("close", () => drafts.clear())
   server.keepAliveTimeout = 2000
   await new Promise((resolve, reject) => {
     server.once("error", reject)
