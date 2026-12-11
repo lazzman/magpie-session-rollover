@@ -622,6 +622,16 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   assert.ok(html.includes('id="providerCopyDialogPreview"'), "确认前应预览来源策略摘要")
   assert.ok(html.includes('id="providerCopySearch"'), "多个目标渠道应可搜索筛选")
   assert.ok(html.includes('id="providerCopyNoResults"'), "搜索无结果时应提供说明")
+  for (const id of ["draftRecovery", "restoreDraftButton", "discardStoredDraftButton", "draftChangesList", "scopeActionDialog", "undoScopeButton"]) {
+    assert.ok(html.includes('id="' + id + '"'), "草稿保护应包含 " + id)
+  }
+  assert.ok(html.includes("恢复默认并关闭"), "安全重置的按钮文案应明确恢复默认策略并关闭折叠")
+  assert.ok(app.includes('"beforeunload", guardUnsavedDraft'), "只在有草稿时注册离页保护")
+  assert.ok(app.includes('sessionStorage.setItem(draftStorageKey'), "刷新后应能恢复当前标签页草稿")
+  assert.ok(app.includes('btn.setAttribute("aria-pressed"'), "预设按钮应向辅助技术提供选中状态")
+  assert.ok(css.includes('input::placeholder'), "占位文字应统一使用明暗主题可读颜色")
+  assert.match(css, /input::placeholder,[\s\S]*?color:\s*var\(--fg\)/, "占位文字应直接沿用正文的高对比度主题色")
+  assert.match(css, /@media \(max-width:\s*599px\)[\s\S]*?font-size:\s*max\(16px,\s*1em\)/, "手机输入框应至少 16px，避免聚焦输入时自动放大页面")
   assert.ok(app.includes("个筛选外选择"), "筛选时应持续提示隐藏的已选渠道")
   assert.ok(app.includes('$("providerCopySelectAll").focus({ preventScroll: true })'), "确认复制后应恢复到可继续操作的复制控件")
   assert.ok(html.includes('aria-describedby="wmMaxStepsHelp"'), "步数口径说明应关联到输入框")

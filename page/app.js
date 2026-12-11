@@ -162,16 +162,16 @@
   }
 
   var WM_FIELD_LABELS = {
-    maxTurns: "渠道轮次上限 (maxTurns)",
-    triggerTurns: "第几轮开始打包 (triggerTurns)",
-    chunkTurns: "每次打包最早几轮 (chunkTurns)",
-    keepRecentTurns: "末尾保留最近几轮 (keepRecentTurns)",
-    maxSteps: "渠道步数上限 (maxSteps)",
-    triggerSteps: "第几步开始打包 (triggerSteps)",
-    chunkSteps: "每次打包最早几步 (chunkSteps)",
-    keepRecentSteps: "末尾保留最近几步 (keepRecentSteps)",
-    maxArchiveChunks: "历史档案最多保留几个 (maxArchiveChunks)",
-    maxArchiveBytes: "单个档案体积上限 (maxArchiveBytes)",
+    maxTurns: "渠道轮次上限",
+    triggerTurns: "开始打包轮数",
+    chunkTurns: "每次打包轮数",
+    keepRecentTurns: "保留轮数",
+    maxSteps: "渠道步数上限",
+    triggerSteps: "开始打包步数",
+    chunkSteps: "每次打包步数",
+    keepRecentSteps: "保留步数",
+    maxArchiveChunks: "历史档案数量上限",
+    maxArchiveBytes: "单个档案体积上限（KB）",
   }
 
   function clone(val) {
@@ -380,6 +380,60 @@
     return (language === "en" ? "en" : "zh") + (length === "concise" ? "-concise" : "-default")
   }
 
+  function isAutomaticWatermarkGroup(watermarks, kind) {
+    var turns = kind === "turns"
+    var limit = watermarks[turns ? "maxTurns" : "maxSteps"]
+    if (!Number.isSafeInteger(limit) || limit < 2) return false
+    var recommended = turns ? deriveTurnWatermarks(limit) : deriveStepWatermarks(limit)
+    var fields = turns ? ["triggerTurns", "chunkTurns", "keepRecentTurns"] : ["triggerSteps", "chunkSteps", "keepRecentSteps"]
+    return fields.every(function (field) { return watermarks[field] === recommended[field] })
+  }
+
+  function configSignature(value) {
+    if (Array.isArray(value)) return "[" + value.map(configSignature).join(",") + "]"
+    if (!isObj(value)) return JSON.stringify(value)
+    return "{" + Object.keys(value).sort().map(function (key) {
+      return JSON.stringify(key) + ":" + configSignature(value[key])
+    }).join(",") + "}"
+  }
+
+  function getChangedScopes(doc, saved) {
+    function globalFields(value) {
+      var result = Object.assign({}, value)
+      delete result.providers
+      return result
+    }
+    var scopes = configSignature(globalFields(doc)) === configSignature(globalFields(saved)) ? [] : [GLOBAL_SCOPE]
+    var providers = doc.providers || {}
+    var savedProviders = saved.providers || {}
+    Array.from(new Set(Object.keys(providers).concat(Object.keys(savedProviders)))).sort().forEach(function (id) {
+      if (configSignature(providers[id]) !== configSignature(savedProviders[id])) scopes.push(id)
+    })
+    return scopes
+  }
+
+  function resetScopeDraft(doc, scope) {
+    var next = clone(doc)
+    if (scope === GLOBAL_SCOPE) {
+      return preserveProviderExtensions(next, clone(DEFAULTS))
+    }
+    next.providers[scope] = preserveProviderExtensions(next.providers[scope], { enabled: false })
+    return next
+  }
+
+  function parseStoredDraft(raw) {
+    try {
+      var draft = JSON.parse(raw)
+      if (!isObj(draft) || draft.version !== 1 || !isObj(draft.doc) || !isObj(draft.doc.providers) || typeof draft.base !== "string") return null
+      if (typeof draft.scope !== "string" || typeof draft.updatedAt !== "string") return null
+      var base = JSON.parse(draft.base)
+      if (!isObj(base) || !isObj(base.providers) || configSignature(draft.doc) === configSignature(base)) return null
+      return draft
+    } catch {
+      return null
+    }
+  }
+
   function isAdvancedWatermarksCustomized(wm) {
     if (!isObj(wm)) return false
     if (!Number.isSafeInteger(wm.maxTurns) || wm.maxTurns < 2) return false
@@ -441,11 +495,15 @@
     for (var idx = 0; idx < intFields.length; idx++) {
       var key = intFields[idx][0]
       var minVal = intFields[idx][1]
-      if (!Number.isSafeInteger(wm[key]) || wm[key] < minVal) {
-        return invalid((WM_FIELD_LABELS[key] || ("watermarks." + key)) + " 必须为不小于 " + minVal + " 的整数", key === "maxArchiveBytes" ? "wmMaxArchiveKB" : "wm" + key[0].toUpperCase() + key.slice(1))
+      if (key === "maxTurns" && (!Number.isSafeInteger(wm[key]) || wm[key] < 2 || wm[key] > 1000)) {
+        return invalid("渠道轮次上限：请输入 2 到 1000 之间的整数", "wmMaxTurns")
       }
-      if (key === "maxTurns" && wm[key] > 1000) return invalid("渠道轮次上限必须在 2 到 1000 轮之间", "wmMaxTurns")
-      if (key === "maxSteps" && wm[key] > 10000) return invalid("渠道步数上限必须在 2 到 10000 步之间", "wmMaxSteps")
+      if (key === "maxSteps" && (!Number.isSafeInteger(wm[key]) || wm[key] < 2 || wm[key] > 10000)) {
+        return invalid("渠道步数上限：请输入 2 到 10000 之间的整数", "wmMaxSteps")
+      }
+      if (!Number.isSafeInteger(wm[key]) || wm[key] < minVal) {
+        return invalid(WM_FIELD_LABELS[key] + "：请输入不小于 " + minVal + " 的整数", key === "maxArchiveBytes" ? "wmMaxArchiveKB" : "wm" + key[0].toUpperCase() + key.slice(1))
+      }
     }
     if (wm.triggerTurns > wm.maxTurns) return invalid("开始打包轮数不能大于渠道轮次上限", "wmTriggerTurns")
     if (wm.keepRecentTurns >= wm.triggerTurns) return invalid("保留轮数必须小于开始打包轮数", "wmKeepRecentTurns")
@@ -813,6 +871,10 @@
       copyProviderPolicy: copyProviderPolicy,
       preserveProviderExtensions: preserveProviderExtensions,
       promptPresetKey: promptPresetKey,
+      isAutomaticWatermarkGroup: isAutomaticWatermarkGroup,
+      getChangedScopes: getChangedScopes,
+      resetScopeDraft: resetScopeDraft,
+      parseStoredDraft: parseStoredDraft,
       validateMergedPolicy: validateMergedPolicy,
       getPolicyValidation: getPolicyValidation,
       getDocumentValidation: getDocumentValidation,
@@ -845,6 +907,13 @@
   var state = {
     doc: clone(DEFAULTS),
     savedSnapshot: "",
+    savedDoc: clone(DEFAULTS),
+    changedScopes: [],
+    automaticWatermarks: { turns: true, steps: true },
+    undo: null,
+    scopeAction: null,
+    recovery: null,
+    draftStorageFailed: false,
     scope: GLOBAL_SCOPE,
     providers: [],
     copyTargets: [],
@@ -862,6 +931,113 @@
     diagnostics: { entries: [], loaded: false, loading: false, error: null, chartKind: "steps", page: 0, lastUpdated: null, sources: null },
     performance: { entries: [], available: false, error: null, truncated: false, stale: false, lastUpdated: null },
     serviceHealth: { status: "checking", pending: null, pollingStarted: false, waking: false },
+  }
+
+  var draftStorageKey = "session-rollover-draft:v1:" + location.pathname
+  var unloadGuardActive = false
+
+  function guardUnsavedDraft(event) {
+    event.preventDefault()
+    event.returnValue = ""
+  }
+
+  function persistDraft() {
+    if (!state.configLoaded || state.recovery) return
+    try {
+      if (state.dirty) {
+        sessionStorage.setItem(draftStorageKey, JSON.stringify({
+          version: 1,
+          base: state.savedSnapshot,
+          doc: state.doc,
+          scope: state.scope,
+          updatedAt: new Date().toISOString(),
+        }))
+      } else {
+        sessionStorage.removeItem(draftStorageKey)
+      }
+      state.draftStorageFailed = false
+    } catch {
+      state.draftStorageFailed = true
+    }
+  }
+
+  function scopeLabel(scope) {
+    if (scope === GLOBAL_SCOPE) return "全局默认"
+    var provider = state.providers.find(function (item) { return item.id === scope })
+    return provider && provider.name !== scope ? scope + "（" + provider.name + "）" : scope
+  }
+
+  function renderDraftChanges() {
+    state.changedScopes = getChangedScopes(state.doc, state.savedDoc)
+    var panel = $("draftChanges")
+    panel.hidden = state.view !== "settingsPanel" || !state.changedScopes.length
+    $("draftChangesSummary").textContent = state.changedScopes.length + " 个范围待保存"
+    var list = $("draftChangesList")
+    var nextKey = JSON.stringify(state.changedScopes.map(function (scope) {
+      return [scopeLabel(scope), Object.prototype.hasOwnProperty.call(state.doc.providers, scope), state.saving || state.loading]
+    }))
+    if (list.dataset.renderKey === nextKey) return
+    list.dataset.renderKey = nextKey
+    list.textContent = ""
+    state.changedScopes.forEach(function (scope) {
+      var row = document.createElement("li")
+      var button = document.createElement("button")
+      button.type = "button"
+      button.className = "draft-scope-link"
+      button.disabled = state.saving || state.loading || Boolean(state.recovery)
+      var removed = scope !== GLOBAL_SCOPE && !Object.prototype.hasOwnProperty.call(state.doc.providers, scope)
+      button.textContent = scopeLabel(scope) + (removed ? " · 将恢复继承全局" : " · 待保存")
+      button.addEventListener("click", function () {
+        if (state.saving || state.loading || state.recovery) return
+        state.scope = scope
+        state.copyTargets = []
+        renderAll()
+        $("providerSelect").focus()
+      })
+      row.appendChild(button)
+      list.appendChild(row)
+    })
+  }
+
+  function renderDraftRecovery() {
+    var recovery = state.recovery
+    $("draftRecovery").hidden = !recovery
+    if (!recovery) return
+    var baseChanged = configSignature(JSON.parse(recovery.base)) !== configSignature(state.savedDoc)
+    $("draftRecoveryDescription").textContent = "本标签页在 " + formatTimestamp(recovery.updatedAt) + " 留有草稿。"
+      + (baseChanged ? "Magpie 配置此后已变化，恢复会载入旧草稿，请检查后再保存。" : "恢复后仍需点击保存才会生效。")
+    $("restoreDraftButton").disabled = state.saving || state.loading
+    $("discardStoredDraftButton").disabled = state.saving || state.loading
+  }
+
+  function requestScopeAction(type) {
+    if (!state.configLoaded || state.saving || state.loading || state.recovery) return
+    if (type === "remove" && (state.scope === GLOBAL_SCOPE || !Object.prototype.hasOwnProperty.call(state.doc.providers, state.scope))) return
+    state.scopeAction = { type: type, scope: state.scope }
+    var isGlobal = state.scope === GLOBAL_SCOPE
+    $("scopeActionHeading").textContent = type === "remove" ? "移除渠道独立设置？" : "恢复安全默认设置？"
+    $("scopeActionDescription").textContent = type === "remove"
+      ? scopeLabel(state.scope) + " 将继承全局设置（当前" + (state.doc.enabled ? "开启" : "关闭") + "）。只改草稿，可撤销；保存后才生效。"
+      : (isGlobal ? "全局设置将恢复出厂值并关闭折叠，已有渠道覆盖不变。" : scopeLabel(state.scope) + " 将关闭折叠，其余已知设置恢复继承全局；扩展字段保留。")
+        + "当前范围的自定义草稿会被替换，可撤销；保存后才生效。"
+    $("scopeActionConfirm").textContent = type === "remove" ? "移除覆盖" : "恢复并关闭"
+    $("scopeActionDialog").returnValue = ""
+    $("scopeActionDialog").showModal()
+  }
+
+  function applyScopeAction(action) {
+    if (!action || action.scope !== state.scope || state.saving || state.loading) return
+    state.undo = { doc: clone(state.doc), scope: state.scope }
+    if (action.type === "reset") {
+      state.doc = resetScopeDraft(state.doc, state.scope)
+      $("undoScopeButton").textContent = "撤销重置"
+    } else {
+      delete state.doc.providers[state.scope]
+      $("undoScopeButton").textContent = "撤销移除覆盖"
+    }
+    state.notice = { text: action.type === "reset" ? "已恢复安全默认并关闭折叠，可撤销；保存后生效。" : "已移除独立覆盖的草稿，当前继承全局；可撤销，保存后生效。", tone: "success", footer: "仅更新草稿，保存后才生效" }
+    renderAll()
+    $("providerSelect").focus()
   }
 
   function renderPageServiceHealth() {
@@ -960,7 +1136,7 @@
       renderDiagnostics()
       return
     }
-    if (!isServicePage && state.dirty) {
+    if (!isServicePage && (state.dirty || state.recovery)) {
       state.diagnostics.error = "当前有未保存的配置草稿，请先保存或放弃草稿后再唤醒后台服务。"
       renderDiagnostics()
       return
@@ -1088,6 +1264,7 @@
 
   function renderPageView() {
     var isSettings = state.view === "settingsPanel"
+    document.querySelector(".app-shell").dataset.view = state.view
     ;["dashboardPanel", "performancePanel", "settingsPanel", "diagnosticsPanel"].forEach(function (id) {
       $(id).hidden = state.view !== id
     })
@@ -1100,12 +1277,18 @@
     $("settingsDirtyMark").hidden = !state.dirty
     $("saveTopButton").hidden = !isSettings
     $("reloadButton").hidden = !isSettings
-    $("pageFooter").hidden = !isSettings && !state.dirty && !state.validationError
+    $("pageFooter").hidden = !isSettings && !state.dirty && !state.validationError && !state.undo
     $("resetScopeButton").hidden = !isSettings
+    $("undoScopeButton").hidden = !state.undo
+    $("configuredProvidersPanel").hidden = !isSettings || !Object.keys(state.doc.providers).length
+    $("draftChanges").hidden = !isSettings || !state.changedScopes.length
     $("editSettingsLink").hidden = isSettings
     $("removeProviderBtn").hidden = !isSettings || state.scope === GLOBAL_SCOPE || !Object.prototype.hasOwnProperty.call(state.doc.providers, state.scope)
+    var hasOverride = Object.prototype.hasOwnProperty.call(state.doc.providers, state.scope)
+    var unsaved = state.changedScopes.includes(state.scope) ? " · 待保存" : ""
+    $("overrideBadge").textContent = state.scope === GLOBAL_SCOPE ? "全局默认" : hasOverride ? "独立覆盖" : "继承全局"
     $("scopeMeta").textContent = isSettings
-      ? state.scope === GLOBAL_SCOPE ? "当前编辑：全局默认策略" : "当前编辑：" + state.scope
+      ? state.scope === GLOBAL_SCOPE ? "全局默认 · " + (state.doc.enabled ? "折叠已开" : "折叠已关") + unsaved : (hasOverride ? "独立设置" : "继承全局") + " · " + (getActivePolicy().enabled ? "折叠已开" : "折叠已关") + unsaved
       : state.scope === GLOBAL_SCOPE ? "统计所有渠道的最近请求" : "当前查看：" + state.scope
   }
 
@@ -1141,7 +1324,7 @@
       return id + ":" + (ov && ov.enabled ? "1" : "0")
     }).join(",")
     var knownSig = state.providers.map(function (item) { return item.id + ":" + item.name }).join(",")
-    return state.scope + "|" + (state.doc.enabled ? "1" : "0") + "|" + (state.saving || state.loading ? "1" : "0") + "|" + configuredSig + "|" + knownSig
+    return state.scope + "|" + (state.doc.enabled ? "1" : "0") + "|" + (state.saving || state.loading ? "1" : "0") + "|" + configuredSig + "|" + knownSig + "|" + getChangedScopes(state.doc, state.savedDoc).join(",")
   }
 
   function renderProviderSelect(force) {
@@ -1158,11 +1341,15 @@
         known.set(id, { id: id, name: id, off: false })
       }
     })
+    Object.keys(state.savedDoc.providers || {}).concat(state.scope === GLOBAL_SCOPE ? [] : [state.scope]).forEach(function (id) {
+      if (!known.has(id)) known.set(id, { id: id, name: id, off: false })
+    })
+    var changedScopes = getChangedScopes(state.doc, state.savedDoc)
 
     select.innerHTML = ""
     var globalOpt = document.createElement("option")
     globalOpt.value = GLOBAL_SCOPE
-    globalOpt.textContent = "全局默认（" + (state.doc.enabled ? "已开启" : "已关闭") + "）"
+    globalOpt.textContent = "全局默认（" + (state.doc.enabled ? "已开启" : "已关闭") + "）" + (changedScopes.includes(GLOBAL_SCOPE) ? " · 待保存" : "")
     select.appendChild(globalOpt)
 
     Array.from(known.values())
@@ -1177,9 +1364,10 @@
         opt.value = item.id
         var hasOv = Object.prototype.hasOwnProperty.call(state.doc.providers, item.id)
         var ov = hasOv ? state.doc.providers[item.id] : null
-        var tag = hasOv ? (ov && ov.enabled ? " · 独立已启用" : " · 独立已关闭") : ""
+        var enabled = mergePolicy(state.doc, ov).enabled
+        var tag = (hasOv ? " · 独立" : " · 继承") + (enabled ? "已启用" : "已关闭")
         var label = item.name && item.name !== item.id ? item.id + "（" + item.name + "）" : item.id
-        opt.textContent = label + tag
+        opt.textContent = label + tag + (changedScopes.includes(item.id) ? " · 待保存" : "")
         select.appendChild(opt)
       })
 
@@ -1235,7 +1423,7 @@
     var visibleCheckboxes = checkboxes.filter(function (input) { return !input.closest(".provider-copy-option").hidden })
     var selectedVisible = visibleCheckboxes.filter(function (input) { return input.checked }).length
     var selectedHidden = selected - selectedVisible
-    var enabled = state.configLoaded && !state.validationError && state.scope !== GLOBAL_SCOPE && !state.saving && !state.loading && checkboxes.length > 0
+    var enabled = state.configLoaded && !state.validationError && !state.recovery && state.scope !== GLOBAL_SCOPE && !state.saving && !state.loading && checkboxes.length > 0
     checkboxes.forEach(function (input) { input.disabled = !enabled })
     $("providerCopyCount").textContent = "已选 " + selected + " / " + checkboxes.length + " 个渠道"
       + (selectedHidden ? "（含 " + selectedHidden + " 个筛选外选择）" : "")
@@ -1263,9 +1451,10 @@
       btn.dataset.active = state.scope === id ? "true" : "false"
       var dot = document.createElement("span")
       dot.className = "chip-dot"
-      dot.dataset.on = ov && ov.enabled ? "true" : "false"
+      dot.dataset.on = mergePolicy(state.doc, ov).enabled ? "true" : "false"
       var text = document.createElement("span")
       text.textContent = info && info.name && info.name !== id ? id + " · " + info.name : id
+      if (getChangedScopes(state.doc, state.savedDoc).includes(id)) text.textContent += " · 待保存"
       btn.appendChild(dot)
       btn.appendChild(text)
       btn.addEventListener("click", function () {
@@ -1282,6 +1471,7 @@
     var matched = matchPresetKey(wm)
     document.querySelectorAll(".preset-btn[data-preset]").forEach(function (btn) {
       btn.dataset.active = matched && btn.dataset.preset === matched ? "true" : "false"
+      btn.setAttribute("aria-pressed", String(Boolean(matched && btn.dataset.preset === matched)))
     })
     $("wmCustomBadge").hidden = !isAdvancedWatermarksCustomized(wm)
   }
@@ -1317,6 +1507,22 @@
     $("wmMaxStepsHelp").textContent = isModelTurns
       ? "范围：2–10000 步。默认按 AI 输出段计数：并行工具合算 1 步，文字回复也计 1 步。"
       : "范围：2–10000 次。此模式按工具调用数计：每次工具调用各算 1 次，文字回复不计。"
+    $("wmMaxTurnsHelp").textContent = "范围：2–1000 轮。" + (state.automaticWatermarks.turns ? "按渠道报错填上限，水位自动推算。" : "已手动微调，修改上限将保留原水位；可在高级微调中恢复推荐值。")
+    if (!state.automaticWatermarks.steps) $("wmMaxStepsHelp").textContent += " 已手动微调，修改上限保留原水位。"
+    var countToolResults = policy.anthropic.turnCountMode === "user-messages"
+    $("turnConceptTitle").textContent = countToolResults ? "Anthropic 计入工具回传" : "你发 1 条消息"
+    $("turnConceptDescription").textContent = countToolResults
+      ? "当前 Anthropic 设置也计入工具回传的 user 消息；其他协议仍按真实用户输入计轮。"
+      : "你在客户端每发送 1 次提问或指令，就增加 1 轮；工具回传不增加用户对话轮数。"
+    $("stepConceptTitle").textContent = isModelTurns ? "AI 输出 1 段" : "调用 1 次工具"
+    $("stepConceptDescription").textContent = isModelTurns
+      ? "AI 一次输出算 1 步；同一输出并行调用多个工具合算 1 步，文字回复和归档确认也各算 1 步。"
+      : "每个工具调用各算 1 次；并行调用多个工具分别计数，普通文字回复和归档确认不计入。"
+    $("stepConceptError").textContent = isModelTurns
+      ? "常见报错：模型已回复 105 轮（部分渠道把步数也叫“模型回复轮”）。"
+      : "适合按工具调用次数限制的渠道；不等同于模型回复段数。"
+    $("stepConceptResult").textContent = (countToolResults ? "Anthropic：提问及三次工具回传共 4 条 user 消息 · " : "= 1 轮对话 · ")
+      + (isModelTurns ? "4 步执行" : "3 次工具调用（总结不计）")
 
     var turnsValid =
       Number.isSafeInteger(wm.maxTurns) && wm.maxTurns >= 2 && wm.maxTurns <= 1000 &&
@@ -1397,14 +1603,10 @@
   }
 
   function renderFormFromPolicy(policy) {
-    var isGlobal = state.scope === GLOBAL_SCOPE
-    var hasOverride = !isGlobal && Object.prototype.hasOwnProperty.call(state.doc.providers, state.scope)
-
-    $("scopeMeta").textContent = isGlobal
-      ? "当前编辑：全局默认策略"
-      : "当前编辑渠道：" + state.scope + (hasOverride ? "（已启用独立覆盖）" : "（当前继承全局，修改即创建覆盖）")
-    $("overrideBadge").textContent = isGlobal ? "全局生效" : (hasOverride ? "独立覆盖" : "继承全局")
-    $("removeProviderBtn").hidden = !hasOverride || state.view !== "settingsPanel"
+    state.automaticWatermarks = {
+      turns: isAutomaticWatermarkGroup(policy.watermarks, "turns"),
+      steps: isAutomaticWatermarkGroup(policy.watermarks, "steps"),
+    }
 
     $("optEnabled").checked = !!policy.enabled
     $("optLog").checked = !!policy.log
@@ -1618,13 +1820,14 @@
   }
 
   function setConfigBusy() {
-    var busy = state.saving || state.loading
+    var busy = state.saving || state.loading || Boolean(state.recovery)
     $("formFieldset").disabled = busy || !state.configLoaded
     $("formFieldset").setAttribute("aria-busy", String(busy))
     $("providerSelect").disabled = busy || !state.configLoaded
     $("reloadButton").disabled = busy
     $("removeProviderBtn").disabled = busy
     $("resetScopeButton").disabled = busy || !state.configLoaded
+    $("undoScopeButton").disabled = busy || !state.undo
     document.querySelectorAll("#configuredChips button").forEach(function (button) { button.disabled = busy })
     updateProviderCopyControls()
   }
@@ -1636,18 +1839,29 @@
   }
 
   function updateDerivedUi() {
-    var compactSnapshot = JSON.stringify(state.doc)
     renderJsonPreview()
-    state.dirty = compactSnapshot !== state.savedSnapshot
+    state.dirty = state.configLoaded && configSignature(state.doc) !== configSignature(state.savedDoc)
     state.validationError = getDocumentValidation(state.doc)
+    renderDraftChanges()
+    renderDraftRecovery()
+    var protectDraft = state.dirty || Boolean(state.recovery)
+    if (protectDraft !== unloadGuardActive) {
+      globalThis[protectDraft ? "addEventListener" : "removeEventListener"]("beforeunload", guardUnsavedDraft)
+      unloadGuardActive = protectDraft
+    }
+    persistDraft()
+    renderProviderSelect()
 
-    var canSave = state.configLoaded && state.dirty && !state.saving && !state.loading && !state.validationError
+    var canSave = state.configLoaded && state.dirty && !state.saving && !state.loading && !state.validationError && !state.recovery
     $("saveTopButton").disabled = !canSave
     $("saveBottomButton").disabled = !canSave
     setConfigBusy()
     renderValidation()
 
-    if (state.validationError) {
+    if (state.recovery) {
+      showBanner("", "")
+      setFooterStatus("发现未保存草稿，请先选择恢复或丢弃")
+    } else if (state.validationError) {
       showBanner(state.revealValidation ? state.validationError.message : "", "error")
       setFooterStatus("存在配置错误，点击「定位错误」修正后保存")
     } else if (state.saving || state.loading) {
@@ -1657,7 +1871,7 @@
       setFooterStatus(state.notice.footer || (state.dirty ? "有未保存更改，点击「保存配置」立即生效" : "配置已同步至 Magpie（保存后对下一条请求立即生效）"))
     } else if (state.dirty) {
       showBanner("", "")
-      setFooterStatus("有未保存更改，点击「保存配置」立即生效")
+      setFooterStatus(state.changedScopes.length + " 个范围待保存" + (state.draftStorageFailed ? " · 浏览器无法备份，离开前请保存" : " · 已备份至本标签页，刷新可恢复"))
     } else {
       showBanner("", "")
       setFooterStatus("配置已同步至 Magpie（保存后对下一条请求立即生效）")
@@ -1675,12 +1889,14 @@
 
   function commitFormToDoc() {
     if (state.saving || state.loading || !state.configLoaded) return
+    if (state.recovery) return
     state.notice = null
+    state.undo = null
     var nextPolicy = readFormPolicy()
     if (state.scope === GLOBAL_SCOPE) {
       var providers = state.doc.providers
       var aliases = state.doc.aliases
-      state.doc = Object.assign({}, nextPolicy, { providers: providers, aliases: aliases })
+      state.doc = Object.assign({}, state.doc, nextPolicy, { providers: providers, aliases: aliases })
     } else {
       state.doc.providers[state.scope] = preserveProviderExtensions(
         state.doc.providers[state.scope],
@@ -2272,12 +2488,12 @@
       }
       var response = await fetch(new URL("api/diagnostics", location.href), { headers: { "X-Session-Rollover-Read": token.content }, signal: controller.signal })
       if (response.status === 403) {
-        if (!state.dirty && !state.diagnostics.reloadingForToken) {
+        if (!state.dirty && !state.recovery && !state.diagnostics.reloadingForToken) {
           state.diagnostics.reloadingForToken = true
           location.reload()
           return
         }
-        if (state.dirty) {
+        if (state.dirty || state.recovery) {
           throw new Error("后台服务已重启并更新读取凭证。请先保存或放弃未保存的配置草稿，再刷新页面重新连接。")
         }
       }
@@ -2312,6 +2528,7 @@
   }
 
   function syncDerivedTurnsFromInput() {
+    if (!state.automaticWatermarks.turns) return
     var maxTurns = readNumberInput("wmMaxTurns")
     if (!Number.isSafeInteger(maxTurns) || maxTurns < 2) return
     var derived = deriveTurnWatermarks(maxTurns)
@@ -2321,6 +2538,7 @@
   }
 
   function syncDerivedStepsFromInput() {
+    if (!state.automaticWatermarks.steps) return
     var maxSteps = readNumberInput("wmMaxSteps")
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 2) return
     var derived = deriveStepWatermarks(maxSteps)
@@ -2330,7 +2548,7 @@
   }
 
   function handleFormInteraction(ev) {
-    if (state.saving || state.loading) return
+    if (state.saving || state.loading || state.recovery) return
     var target = ev && ev.target
     if (target && ["providerSelect", "promptPresetLanguage", "promptPresetLength"].includes(target.id)) return
     if (ev && ev.type === "change") state.revealValidation = true
@@ -2338,6 +2556,10 @@
       syncDerivedTurnsFromInput()
     } else if (target && target.id === "wmMaxSteps") {
       syncDerivedStepsFromInput()
+    } else if (target && ["wmTriggerTurns", "wmChunkTurns", "wmKeepRecentTurns"].includes(target.id)) {
+      state.automaticWatermarks.turns = isAutomaticWatermarkGroup(readFormPolicy().watermarks, "turns")
+    } else if (target && ["wmTriggerSteps", "wmChunkSteps", "wmKeepRecentSteps"].includes(target.id)) {
+      state.automaticWatermarks.steps = isAutomaticWatermarkGroup(readFormPolicy().watermarks, "steps")
     }
     commitFormToDoc()
   }
@@ -2392,6 +2614,7 @@
         return
       }
       var source = mergePolicy(state.doc, state.doc.providers[state.copySource] || null)
+      state.undo = null
       state.copyDialogTargets.forEach(function (id) {
         state.doc.providers[id] = copyProviderPolicy(state.doc, source, state.doc.providers[id], state.doc.providers[state.copySource])
       })
@@ -2412,25 +2635,49 @@
     })
 
     $("removeProviderBtn").addEventListener("click", function () {
-      if (state.saving || state.loading) return
-      if (state.scope === GLOBAL_SCOPE) return
-      state.notice = null
-      delete state.doc.providers[state.scope]
-      state.scope = GLOBAL_SCOPE
-      renderAll()
+      requestScopeAction("remove")
     })
 
     $("resetScopeButton").addEventListener("click", function () {
-      if (state.saving || state.loading) return
-      state.notice = null
-      if (state.scope === GLOBAL_SCOPE) {
-        var providers = state.doc.providers
-        var aliases = state.doc.aliases
-        state.doc = Object.assign({}, clone(DEFAULTS), { providers: providers, aliases: aliases })
-      } else {
-        state.doc.providers[state.scope] = { enabled: true }
-      }
+      requestScopeAction("reset")
+    })
+    $("scopeActionDialog").addEventListener("close", function () {
+      var dialog = $("scopeActionDialog")
+      var action = state.scopeAction
+      state.scopeAction = null
+      var result = dialog.returnValue
+      dialog.returnValue = ""
+      if (!action || result !== "confirm") return
+      applyScopeAction(action)
+    })
+    $("undoScopeButton").addEventListener("click", function () {
+      if (!state.undo || state.saving || state.loading) return
+      state.doc = state.undo.doc
+      state.scope = state.undo.scope
+      state.undo = null
+      state.notice = { text: "已撤销，恢复到操作前的草稿。", tone: "success" }
       renderAll()
+      $("providerSelect").focus()
+    })
+    $("restoreDraftButton").addEventListener("click", function () {
+      if (!state.recovery || state.saving || state.loading) return
+      state.doc = normalizeDocument(state.recovery.doc)
+      state.scope = state.recovery.scope
+      state.recovery = null
+      state.undo = null
+      state.revealValidation = true
+      state.notice = { text: "已恢复未保存草稿；请检查后保存，尚未写入 Magpie。", tone: "success" }
+      navigateToView("#settingsPanel")
+      renderAll()
+      $("providerSelect").focus()
+    })
+    $("discardStoredDraftButton").addEventListener("click", function () {
+      if (state.saving || state.loading) return
+      state.recovery = null
+      persistDraft()
+      state.notice = { text: "已丢弃旧草稿，继续使用 Magpie 中的配置。", tone: "success" }
+      updateDerivedUi()
+      $("providerSelect").focus()
     })
 
     $("autoDeriveWmBtn").addEventListener("click", function () {
@@ -2454,6 +2701,7 @@
       kbInput.value = defaultKb
       kbInput.dataset.rawBytes = String(DEFAULTS.watermarks.maxArchiveBytes)
       kbInput.dataset.displayKb = defaultKb
+      state.automaticWatermarks = { turns: true, steps: true }
       commitFormToDoc()
     })
 
@@ -2470,6 +2718,7 @@
         $("wmTriggerSteps").value = preset.triggerSteps
         $("wmChunkSteps").value = preset.chunkSteps
         $("wmKeepRecentSteps").value = preset.keepRecentSteps
+        state.automaticWatermarks = { turns: true, steps: true }
         commitFormToDoc()
       })
     })
@@ -2516,7 +2765,9 @@
       $("discardDraftDialog").showModal()
     })
     $("discardDraftDialog").addEventListener("close", function () {
-      if ($("discardDraftDialog").returnValue === "discard") loadAll()
+      var discard = $("discardDraftDialog").returnValue === "discard"
+      $("discardDraftDialog").returnValue = ""
+      if (discard) loadAll()
     })
     $("jsonPreviewDetails").addEventListener("toggle", renderJsonPreview)
     $("locateErrorButton").addEventListener("click", locateValidationError)
@@ -2592,6 +2843,15 @@
         : clone(DEFAULTS)
       state.doc = normalizeDocument(raw)
       state.savedSnapshot = JSON.stringify(state.doc)
+      state.savedDoc = clone(state.doc)
+      state.undo = null
+      if (!state.configLoaded) {
+        try {
+          state.recovery = parseStoredDraft(sessionStorage.getItem(draftStorageKey))
+        } catch {
+          state.draftStorageFailed = true
+        }
+      }
       state.configLoaded = true
       state.revealValidation = true
       renderAll()
@@ -2605,7 +2865,7 @@
   }
 
   async function saveOptions() {
-    if (state.saving || state.loading || !state.configLoaded || state.validationError) return
+    if (state.saving || state.loading || !state.configLoaded || state.validationError || state.recovery) return
     if (!globalThis.magpie || !globalThis.magpie.options) {
       state.notice = { text: "请在 Magpie 客户端内打开此页面以保存配置。", tone: "error", footer: "当前处于离线预览模式" }
       updateDerivedUi()
@@ -2623,6 +2883,8 @@
       var saved = await globalThis.magpie.options.set(submitted)
       state.doc = normalizeDocument(saved || submitted)
       state.savedSnapshot = JSON.stringify(state.doc)
+      state.savedDoc = clone(state.doc)
+      state.undo = null
       state.notice = { text: "配置已保存并热加载，下一条匹配请求将立即生效。", tone: "success", footer: "已保存" }
       state.saving = false
       renderAll()

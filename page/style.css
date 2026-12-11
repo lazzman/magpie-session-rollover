@@ -732,6 +732,12 @@ textarea {
   font-size: 13.5px;
 }
 
+input::placeholder,
+textarea::placeholder {
+  color: var(--fg);
+  opacity: 1;
+}
+
 input[type="number"] {
   font-variant-numeric: tabular-nums;
 }
@@ -1833,6 +1839,32 @@ textarea,
   color: var(--warning);
 }
 
+.draft-changes > summary { color: var(--warning); }
+.draft-changes ul { margin: 4px 0 0; padding-inline-start: 20px; }
+.draft-scope-link {
+  min-height: 44px;
+  max-width: 100%;
+  border: 0;
+  padding: 6px 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.draft-recovery {
+  padding: 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+}
+.draft-recovery h2 { margin: 0; font-size: 16px; }
+.draft-recovery p { margin: 8px 0 12px; font-size: 13px; }
+.draft-recovery-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+
 .page-nav a[aria-current="page"] .settings-dirty-mark {
   color: var(--warning);
 }
@@ -1985,7 +2017,8 @@ textarea,
 .data-status[data-tone="error"] { background: var(--danger-bg); border-color: var(--danger); }
 .data-updated { margin-block: 8px; font-variant-numeric: tabular-nums; }
 
-#providerCopyDialog {
+#providerCopyDialog,
+#scopeActionDialog {
   color: var(--fg);
   background: var(--bg);
   border: 1px solid var(--control-border);
@@ -1996,12 +2029,14 @@ textarea,
   overflow: auto;
 }
 
-#providerCopyDialog h2 {
+#providerCopyDialog h2,
+#scopeActionDialog h2 {
   margin: 0 0 12px;
   font-size: 20px;
 }
 
-#providerCopyDialog p { font-size: 14px; line-height: 1.6; }
+#providerCopyDialog p,
+#scopeActionDialog p { font-size: 14px; line-height: 1.6; }
 #providerCopyDialogPreview { padding-block: 10px; border-block: 1px solid var(--border); font-weight: 600; }
 
 #discardDraftDialog {
@@ -2047,6 +2082,24 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .scope-panel { padding-bottom: 12px; }
   .settings-panel .config-section { padding-block: 12px; }
   .diagnostics-filter-controls { grid-template-columns: minmax(0, 1fr); }
+  .app-shell[data-view="settingsPanel"] .page-body { padding-top: 12px; }
+  .app-shell[data-view="settingsPanel"] .page-header { gap: 8px; padding-bottom: 8px; }
+  .app-shell[data-view="settingsPanel"] .subtitle,
+  .app-shell[data-view="settingsPanel"] #saveTopButton,
+  .app-shell[data-view="settingsPanel"] #providerHint,
+  .app-shell[data-view="settingsPanel"] .config-section > .section-head > .section-meta { display: none; }
+  .app-shell[data-view="settingsPanel"] .page-nav { margin-bottom: 8px; }
+  .app-shell[data-view="settingsPanel"] .scope-panel { padding-bottom: 8px; }
+  .app-shell[data-view="settingsPanel"] .scope-panel .section-head { margin-bottom: 8px; }
+  .app-shell[data-view="settingsPanel"] .scope-panel .compact-details { margin-top: 4px; }
+  .settings-panel .limit-grid { gap: 8px; }
+  .settings-panel .limit-card { padding: 10px 12px; gap: 6px; }
+  .settings-panel .settings-enable { margin-bottom: 10px; }
+  .settings-panel .settings-enable .check-card { padding: 10px 12px; }
+  .settings-panel input:not([type="checkbox"]),
+  .settings-panel select,
+  .settings-panel textarea,
+  .provider-copy-panel input { font-size: max(16px, 1em); }
 }
 
 @media (max-width: 380px) {

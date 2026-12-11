@@ -27,6 +27,14 @@
       </header>
 
       <div class="banner" id="statusBanner" role="status" aria-live="polite" hidden></div>
+      <section class="draft-recovery" id="draftRecovery" aria-labelledby="draftRecoveryHeading" hidden>
+        <h2 id="draftRecoveryHeading">发现未保存草稿</h2>
+        <p id="draftRecoveryDescription"></p>
+        <div class="draft-recovery-actions">
+          <button type="button" class="btn" id="discardStoredDraftButton">丢弃旧草稿</button>
+          <button type="button" class="btn btn-primary" id="restoreDraftButton">恢复草稿</button>
+        </div>
+      </section>
 
       <nav class="page-nav" aria-label="会话折叠主页面">
         <a href="#dashboardPanel" aria-current="page">仪表盘</a>
@@ -39,7 +47,7 @@
         <section class="scope-panel" id="sharedScopePanel">
           <div class="section-head">
             <h2>作用渠道</h2>
-            <span class="section-meta" id="scopeMeta">当前编辑：全局默认策略</span>
+            <span class="section-meta" id="scopeMeta" role="status">当前编辑：全局默认策略</span>
           </div>
           <div class="scope-bar">
             <div class="select-wrap">
@@ -53,7 +61,14 @@
             <button type="button" class="btn btn-danger" id="removeProviderBtn" hidden>移除此渠道覆盖</button>
           </div>
           <p class="hint" id="providerHint" data-settings-only>选择渠道 → 开启折叠 → 保存。建议全局保持关闭，仅为受限渠道配置。</p>
-          <div class="provider-chips" id="configuredChips" data-settings-only></div>
+          <details class="compact-details configured-providers" id="configuredProvidersPanel" data-settings-only>
+            <summary>已单独配置的渠道</summary>
+            <div class="provider-chips" id="configuredChips"></div>
+          </details>
+          <details class="compact-details draft-changes" id="draftChanges" data-settings-only hidden>
+            <summary id="draftChangesSummary">待保存的渠道</summary>
+            <ul id="draftChangesList"></ul>
+          </details>
           <details class="compact-details settings-disclosure provider-copy-panel" id="providerCopyPanel" data-settings-only hidden>
             <summary>复制当前渠道设置到其他渠道</summary>
             <div class="provider-copy-controls">
@@ -116,9 +131,9 @@
           <details class="compact-details settings-disclosure">
             <summary>快速套用渠道预设</summary>
             <div class="preset-bar">
-              <button type="button" class="preset-btn" data-preset="standard20">常见限制：20 轮 / 100 步（推荐）</button>
-              <button type="button" class="preset-btn" data-preset="strict10">严格限制：10 轮 / 50 步</button>
-              <button type="button" class="preset-btn" data-preset="relaxed30">宽松限制：30 轮 / 150 步</button>
+              <button type="button" class="preset-btn" data-preset="standard20" aria-pressed="false">常见限制：20 轮 / 100 步（推荐）</button>
+              <button type="button" class="preset-btn" data-preset="strict10" aria-pressed="false">严格限制：10 轮 / 50 步</button>
+              <button type="button" class="preset-btn" data-preset="relaxed30" aria-pressed="false">宽松限制：30 轮 / 150 步</button>
             </div>
           </details>
 
@@ -128,18 +143,18 @@
               <div class="concept-item">
                 <div class="concept-head">
                   <span class="concept-badge">1 轮</span>
-                  <span class="concept-eq">你发 1 条消息</span>
+                  <span class="concept-eq" id="turnConceptTitle">你发 1 条消息</span>
                 </div>
-                <p class="concept-desc">你在客户端每发送 1 次提问或指令，就增加 1 轮。</p>
+                <p class="concept-desc" id="turnConceptDescription">你在客户端每发送 1 次提问或指令，就增加 1 轮。</p>
                 <p class="concept-err">常见报错：<code>当前会话已满 20 轮对话</code></p>
               </div>
               <div class="concept-item">
                 <div class="concept-head">
                   <span class="concept-badge">1 步</span>
-                  <span class="concept-eq">AI 干 1 次活（调工具或回复）</span>
+                  <span class="concept-eq" id="stepConceptTitle">AI 输出 1 段</span>
                 </div>
-                <p class="concept-desc">AI 每读一次文件、改一次代码、跑一次命令或输出文字回复算 1 步（单次并行调多个工具合算 1 步）。</p>
-                <p class="concept-err">常见报错：<code>模型已回复 105 轮</code>（部分渠道把步数也叫“模型回复轮”）</p>
+                <p class="concept-desc" id="stepConceptDescription">AI 一次输出算 1 步；并行工具合算 1 步，文字回复也算 1 步。</p>
+                <p class="concept-err" id="stepConceptError">常见报错：模型已回复 105 轮（部分渠道把步数也叫“模型回复轮”）。</p>
               </div>
             </div>
             <div class="concept-example">
@@ -154,7 +169,7 @@
                 <span class="flow-chip flow-chip-ai">③ 跑测试</span>
                 <span class="flow-arrow" aria-hidden="true">→</span>
                 <span class="flow-chip flow-chip-ai">④ 总结回复</span>
-                <span class="flow-result">= <strong>1 轮对话</strong> · <strong>4 步执行</strong></span>
+                <span class="flow-result" id="stepConceptResult">= 1 轮对话 · 4 步执行</span>
               </div>
             </div>
           </div>
@@ -200,7 +215,7 @@
             <summary class="summary-row"><span class="summary-title">高级微调：自定义何时开始打包、保留几条与步数算法（默认已自动配好）</span><span class="advanced-badge" id="wmCustomBadge" hidden>已自定义</span></summary>
             <div class="fold-body">
               <div class="advanced-bar">
-                <p>修改上方两个上限数字时会自动推荐合适数值；有精细需求时可在此单独调整。</p>
+                <p>未手动微调时随上限自动推荐；手动水位会保留。需要重新推算时点「恢复推荐值」。</p>
                 <button type="button" class="btn btn-sm" id="autoDeriveWmBtn">按上方上限恢复推荐值</button>
               </div>
 
@@ -832,7 +847,8 @@
       <div class="footer-actions">
         <button type="button" class="btn" id="locateErrorButton" hidden>定位错误</button>
         <a class="btn" id="editSettingsLink" href="#settingsPanel" hidden>继续编辑</a>
-        <button type="button" class="btn" id="resetScopeButton" disabled>重置当前范围</button>
+        <button type="button" class="btn" id="resetScopeButton" disabled>恢复默认并关闭</button>
+        <button type="button" class="btn" id="undoScopeButton" hidden>撤销上次操作</button>
         <button type="button" class="btn btn-primary" id="saveBottomButton" disabled>保存配置</button>
       </div>
     </footer>
@@ -846,6 +862,15 @@
     <form method="dialog" class="dialog-actions">
       <button class="btn" value="cancel" autofocus>取消</button>
       <button class="btn btn-primary" value="copy">复制并覆盖草稿</button>
+    </form>
+  </dialog>
+
+  <dialog id="scopeActionDialog" aria-labelledby="scopeActionHeading" aria-describedby="scopeActionDescription">
+    <h2 id="scopeActionHeading"></h2>
+    <p id="scopeActionDescription"></p>
+    <form method="dialog" class="dialog-actions">
+      <button class="btn" value="cancel" autofocus>取消</button>
+      <button type="submit" class="btn btn-danger" id="scopeActionConfirm" value="confirm">确认</button>
     </form>
   </dialog>
 
