@@ -54,6 +54,24 @@
           </div>
           <p class="hint" id="providerHint" data-settings-only>选择渠道 → 开启折叠 → 保存。建议全局保持关闭，仅为受限渠道配置。</p>
           <div class="provider-chips" id="configuredChips" data-settings-only></div>
+          <details class="compact-details settings-disclosure provider-copy-panel" id="providerCopyPanel" data-settings-only hidden>
+            <summary>复制当前渠道设置到其他渠道</summary>
+            <div class="provider-copy-controls">
+              <p class="field-help" id="providerCopySourceNote">请先选择一个渠道作为来源；全局默认策略不可直接复制。</p>
+              <div class="provider-copy-actions">
+                <span id="providerCopyCount" role="status">已选 0 个渠道</span>
+                <button type="button" class="btn btn-sm" id="providerCopySelectAll">全选可见</button>
+                <button type="button" class="btn btn-sm" id="providerCopyClear">清除</button>
+              </div>
+              <label class="field provider-copy-search" for="providerCopySearch">
+                <span>筛选渠道</span>
+                <input type="search" id="providerCopySearch" placeholder="输入渠道 ID 或名称" autocorrect="off" autocapitalize="none" spellcheck="false">
+              </label>
+              <div class="provider-copy-list" id="providerCopyList" role="group" aria-label="选择要覆盖设置的渠道"></div>
+              <p class="provider-copy-empty" id="providerCopyNoResults" role="status" hidden></p>
+              <button type="button" class="btn btn-sm" id="copyProviderSettingsButton" disabled>复制到所选渠道</button>
+            </div>
+          </details>
         </section>
 
 
@@ -66,23 +84,32 @@
             <h2>渠道上限与折叠设置</h2>
             <span class="section-meta">选一个预设或填 2 个上限数字即可，其余自动算好</span>
           </div>
+          <div class="toggle-grid settings-enable">
+            <label class="check-card">
+              <input type="checkbox" id="optEnabled">
+              <div class="check-copy">
+                <strong>启用会话折叠</strong>
+                <span>快到上限时打包旧历史，最近对话保持原样。</span>
+              </div>
+            </label>
+          </div>
 
           <div class="limit-grid">
             <div class="limit-card">
               <label for="wmMaxTurns">渠道最多允许你发几轮消息</label>
               <div class="input-with-unit">
-                <input type="number" id="wmMaxTurns" min="2" max="1000" step="1">
+                <input type="number" id="wmMaxTurns" min="2" max="1000" step="1" aria-describedby="wmMaxTurnsHelp">
                 <span class="input-unit">轮</span>
               </div>
-              <p class="field-help">例如报错「已满 20 轮对话」就填 20；修改后自动推算安全折叠时机。</p>
+              <p class="field-help" id="wmMaxTurnsHelp">范围：2–1000 轮。按渠道报错填上限；修改后自动推算安全打包时机。</p>
             </div>
             <div class="limit-card">
               <label for="wmMaxSteps">渠道最多允许 AI 执行几步</label>
               <div class="input-with-unit">
-                <input type="number" id="wmMaxSteps" min="2" max="10000" step="1">
+                <input type="number" id="wmMaxSteps" min="2" max="10000" step="1" aria-describedby="wmMaxStepsHelp">
                 <span class="input-unit">步</span>
               </div>
-              <p class="field-help">例如报错「模型已回复 105 轮」建议填 100（预留少量安全余量更稳）。</p>
+              <p class="field-help" id="wmMaxStepsHelp">范围：2–10000 步。默认按 AI 输出段计数：并行工具合算 1 步，文字回复也计 1 步。</p>
             </div>
           </div>
 
@@ -249,17 +276,8 @@
         <!-- 3. 启用与适用协议 -->
         <section class="card-section config-section">
           <div class="section-head">
-            <h2>启用与适用协议</h2>
+            <h2>适用协议与诊断日志</h2>
             <span class="section-meta" id="overrideBadge"></span>
-          </div>
-          <div class="toggle-grid">
-            <label class="check-card">
-              <input type="checkbox" id="optEnabled">
-              <div class="check-copy">
-                <strong>启用会话折叠</strong>
-                <span>快到上限时打包旧历史，最近对话保持原样。</span>
-              </div>
-            </label>
           </div>
           <details class="compact-details settings-disclosure">
             <summary id="protocolsSummary">诊断日志与适用协议</summary>
@@ -321,12 +339,22 @@
                 <p>外层固定使用 <code>&lt;archived_history&gt;</code> / <code>&lt;archived_tool_steps&gt;</code> 标签，可按渠道切换语种或自定义内部说明。</p>
                 <button type="button" class="btn btn-sm" id="resetPromptPresetBtn">恢复预设文案</button>
               </div>
-              <div class="preset-bar" role="group" aria-label="折叠提示词预设">
-                <button type="button" class="preset-btn" data-prompt-preset="zh-default" aria-pressed="true">中文标准（默认）</button>
-                <button type="button" class="preset-btn" data-prompt-preset="zh-concise" aria-pressed="false">中文精简</button>
-                <button type="button" class="preset-btn" data-prompt-preset="en-default" aria-pressed="false">English Standard</button>
-                <button type="button" class="preset-btn" data-prompt-preset="en-concise" aria-pressed="false">English Concise</button>
-                <button type="button" class="preset-btn" data-prompt-preset="bilingual" aria-pressed="false">中英双语</button>
+              <div class="prompt-preset-controls" role="group" aria-label="选择折叠提示词语言和长度">
+                <div class="field">
+                  <label for="promptPresetLanguage">提示词语言</label>
+                  <select id="promptPresetLanguage">
+                    <option value="zh">中文</option>
+                    <option value="en">English</option>
+                    <option value="bilingual">中英双语</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="promptPresetLength">提示词长度</label>
+                  <select id="promptPresetLength">
+                    <option value="standard">标准</option>
+                    <option value="concise">精简</option>
+                  </select>
+                </div>
               </div>
               <div class="prompt-fields">
                 <div class="field">
@@ -392,7 +420,9 @@
           <details class="fold-panel">
             <summary>高级选项：会话标识细节、压缩检测、协议清洗与模型过滤</summary>
             <div class="fold-body">
-              <div class="sub-group-title">会话标识切换细项</div>
+              <details class="advanced-subsection">
+                <summary>会话标识</summary>
+                <div class="advanced-subsection-body">
               <div class="toggle-grid">
                 <label class="check-card">
                   <input type="checkbox" id="skRotatePromptCacheKey">
@@ -428,7 +458,11 @@
                 </div>
               </div>
 
-              <div class="sub-group-title">压缩检测与协议清洗</div>
+                </div>
+              </details>
+              <details class="advanced-subsection">
+                <summary>压缩检测</summary>
+                <div class="advanced-subsection-body">
               <div class="toggle-grid">
                 <label class="check-card">
                   <input type="checkbox" id="compDetect">
@@ -458,6 +492,17 @@
                     <span>同一会话下首轮内容突变时自动判定为压缩或重置。</span>
                   </div>
                 </label>
+              </div>
+              <div class="field advanced-patterns">
+                <label for="compSummaryPatterns">自定义压缩摘要关键词（每行一个，不区分大小写）</label>
+                <textarea id="compSummaryPatterns" placeholder="例如：[HANDOFF_SUMMARY]" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea>
+              </div>
+                </div>
+              </details>
+              <details class="advanced-subsection">
+                <summary>协议兼容</summary>
+                <div class="advanced-subsection-body">
+                <div class="toggle-grid">
                 <label class="check-card">
                   <input type="checkbox" id="respStripIds">
                   <div class="check-copy">
@@ -501,8 +546,7 @@
                   </div>
                 </label>
               </div>
-
-              <div class="wm-sub-grid" style="margin-top: 14px;">
+              <div class="wm-sub-grid">
                 <div class="field">
                   <label for="anthTurnMode">Anthropic 轮次计数方式</label>
                   <div class="select-wrap">
@@ -515,6 +559,13 @@
                     </svg>
                   </div>
                 </div>
+              </div>
+                </div>
+              </details>
+              <details class="advanced-subsection">
+                <summary>客户端与模型过滤</summary>
+                <div class="advanced-subsection-body">
+              <div class="wm-sub-grid">
                 <div class="field">
                   <label for="filterAgents">仅对指定客户端生效（留空不限）</label>
                   <input type="text" id="filterAgents" placeholder="codex, claude-code" autocorrect="off" autocapitalize="none" spellcheck="false">
@@ -524,11 +575,8 @@
                   <input type="text" id="filterModels" placeholder="gpt-6.1, claude-sonnet" autocorrect="off" autocapitalize="none" spellcheck="false">
                 </div>
               </div>
-
-              <div class="field" style="margin-top: 12px;">
-                <label for="compSummaryPatterns">自定义压缩摘要关键词（每行一个，不区分大小写）</label>
-                <textarea id="compSummaryPatterns" placeholder="例如：[HANDOFF_SUMMARY]" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea>
-              </div>
+                </div>
+              </details>
             </div>
           </details>
 
@@ -789,6 +837,17 @@
       </div>
     </footer>
   </div>
+
+  <dialog id="providerCopyDialog" aria-labelledby="providerCopyDialogHeading" aria-describedby="providerCopyDescription">
+    <h2 id="providerCopyDialogHeading">复制设置到其他渠道？</h2>
+    <p id="providerCopyDescription">选中的渠道会改为当前来源的有效策略；已有独立设置会被替换。取消保留原草稿。</p>
+    <p id="providerCopyDialogPreview" class="provider-copy-dialog-preview"></p>
+    <p id="providerCopyDialogTargets" class="provider-copy-dialog-targets"></p>
+    <form method="dialog" class="dialog-actions">
+      <button class="btn" value="cancel" autofocus>取消</button>
+      <button class="btn btn-primary" value="copy">复制并覆盖草稿</button>
+    </form>
+  </dialog>
 
   <dialog id="discardDraftDialog" aria-labelledby="discardDraftHeading" aria-describedby="discardDraftDescription">
     <h2 id="discardDraftHeading">放弃未保存的更改？</h2>

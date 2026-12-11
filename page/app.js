@@ -329,6 +329,57 @@
     return override
   }
 
+  function preserveProviderExtensions(existing, replacement) {
+    var shape = {
+      enabled: true,
+      log: true,
+      protocols: true,
+      agents: true,
+      models: true,
+      watermarks: Object.keys(DEFAULTS.watermarks).reduce(function (fields, key) { fields[key] = true; return fields }, {}),
+      archive: {
+        media: true,
+        promptPreset: true,
+        prompts: { wholeTurnNote: true, intraTurnNote: true, ackTemplate: true },
+      },
+      compaction: Object.keys(DEFAULTS.compaction).reduce(function (fields, key) { fields[key] = true; return fields }, {}),
+      sessionKey: Object.keys(DEFAULTS.sessionKey).reduce(function (fields, key) { fields[key] = true; return fields }, {}),
+      responses: Object.keys(DEFAULTS.responses).reduce(function (fields, key) { fields[key] = true; return fields }, {}),
+      anthropic: Object.keys(DEFAULTS.anthropic).reduce(function (fields, key) { fields[key] = true; return fields }, {}),
+    }
+    function merge(oldValue, nextValue, fields) {
+      oldValue = isObj(oldValue) ? oldValue : {}
+      nextValue = isObj(nextValue) ? nextValue : {}
+      var result = {}
+      Object.keys(oldValue).forEach(function (key) {
+        if (!Object.prototype.hasOwnProperty.call(fields, key)) result[key] = clone(oldValue[key])
+        else if (fields[key] !== true && isObj(oldValue[key])) {
+          var retained = merge(oldValue[key], nextValue[key], fields[key])
+          if (Object.keys(retained).length) result[key] = retained
+        }
+      })
+      Object.keys(nextValue).forEach(function (key) {
+        if (fields[key] === undefined && Object.prototype.hasOwnProperty.call(result, key)) return
+        result[key] = fields[key] !== undefined && fields[key] !== true && isObj(nextValue[key])
+          ? merge(oldValue[key], nextValue[key], fields[key])
+          : clone(nextValue[key])
+      })
+      return result
+    }
+    return merge(existing, replacement, shape)
+  }
+
+  function copyProviderPolicy(baseDoc, sourcePolicy, destinationOverride, sourceOverride) {
+    var sparse = buildSparseProviderOverride(baseDoc, sourcePolicy)
+    var sourceWithExtensions = preserveProviderExtensions(sourceOverride, sparse)
+    return preserveProviderExtensions(destinationOverride, sourceWithExtensions)
+  }
+
+  function promptPresetKey(language, length) {
+    if (language === "bilingual") return "bilingual"
+    return (language === "en" ? "en" : "zh") + (length === "concise" ? "-concise" : "-default")
+  }
+
   function isAdvancedWatermarksCustomized(wm) {
     if (!isObj(wm)) return false
     if (!Number.isSafeInteger(wm.maxTurns) || wm.maxTurns < 2) return false
@@ -393,6 +444,8 @@
       if (!Number.isSafeInteger(wm[key]) || wm[key] < minVal) {
         return invalid((WM_FIELD_LABELS[key] || ("watermarks." + key)) + " 必须为不小于 " + minVal + " 的整数", key === "maxArchiveBytes" ? "wmMaxArchiveKB" : "wm" + key[0].toUpperCase() + key.slice(1))
       }
+      if (key === "maxTurns" && wm[key] > 1000) return invalid("渠道轮次上限必须在 2 到 1000 轮之间", "wmMaxTurns")
+      if (key === "maxSteps" && wm[key] > 10000) return invalid("渠道步数上限必须在 2 到 10000 步之间", "wmMaxSteps")
     }
     if (wm.triggerTurns > wm.maxTurns) return invalid("开始打包轮数不能大于渠道轮次上限", "wmTriggerTurns")
     if (wm.keepRecentTurns >= wm.triggerTurns) return invalid("保留轮数必须小于开始打包轮数", "wmKeepRecentTurns")
@@ -757,6 +810,9 @@
       matchPresetKey: matchPresetKey,
       mergePolicy: mergePolicy,
       buildSparseProviderOverride: buildSparseProviderOverride,
+      copyProviderPolicy: copyProviderPolicy,
+      preserveProviderExtensions: preserveProviderExtensions,
+      promptPresetKey: promptPresetKey,
       validateMergedPolicy: validateMergedPolicy,
       getPolicyValidation: getPolicyValidation,
       getDocumentValidation: getDocumentValidation,
@@ -791,6 +847,9 @@
     savedSnapshot: "",
     scope: GLOBAL_SCOPE,
     providers: [],
+    copyTargets: [],
+    copyDialogTargets: [],
+    copySource: null,
     dirty: false,
     saving: false,
     loading: false,
@@ -1037,6 +1096,7 @@
       else link.removeAttribute("aria-current")
     })
     document.querySelectorAll('[data-settings-only]').forEach(function (element) { element.hidden = !isSettings })
+    $("providerCopyPanel").hidden = !isSettings || state.scope === GLOBAL_SCOPE
     $("settingsDirtyMark").hidden = !state.dirty
     $("saveTopButton").hidden = !isSettings
     $("reloadButton").hidden = !isSettings
@@ -1125,6 +1185,66 @@
 
     select.value = state.scope
     renderConfiguredChips(known)
+    renderProviderCopyTargets(known)
+  }
+
+  function renderProviderCopyTargets(known) {
+    var list = $("providerCopyList")
+    list.textContent = ""
+    var ids = Array.from(known.keys()).filter(function (id) { return id !== state.scope }).sort()
+    var allowed = new Set(ids)
+    state.copyTargets = state.copyTargets.filter(function (id) { return allowed.has(id) })
+    ids.forEach(function (id) {
+      var label = document.createElement("label")
+      label.className = "provider-copy-option"
+      var input = document.createElement("input")
+      input.type = "checkbox"
+      input.value = id
+      input.checked = state.copyTargets.includes(id)
+      input.disabled = state.saving || state.loading || !state.configLoaded || state.scope === GLOBAL_SCOPE
+      var item = known.get(id)
+      var text = document.createElement("span")
+      var displayName = item && item.name && item.name !== id ? id + "（" + item.name + "）" : id
+      text.textContent = displayName
+      label.dataset.search = (id + " " + (item && item.name || "")).toLocaleLowerCase()
+      label.appendChild(input)
+      label.appendChild(text)
+      list.appendChild(label)
+    })
+    filterProviderCopyTargets()
+  }
+
+  function filterProviderCopyTargets() {
+    var query = $("providerCopySearch").value.trim().toLocaleLowerCase()
+    $("providerCopyList").querySelectorAll(".provider-copy-option").forEach(function (item) {
+      item.hidden = Boolean(query) && !item.dataset.search.includes(query)
+    })
+    var hasTargets = Boolean($("providerCopyList").querySelector(".provider-copy-option"))
+    var hasVisible = Boolean($("providerCopyList").querySelector(".provider-copy-option:not([hidden])"))
+    $("providerCopyList").hidden = !hasVisible
+    $("providerCopyNoResults").hidden = hasVisible
+    $("providerCopyNoResults").textContent = hasTargets
+      ? "没有匹配的渠道；已勾选的隐藏渠道仍会保留在选择中。"
+      : "没有其他渠道可供复制。"
+    updateProviderCopyControls()
+  }
+
+  function updateProviderCopyControls() {
+    var checkboxes = Array.from($("providerCopyList").querySelectorAll('input[type="checkbox"]'))
+    var selected = checkboxes.filter(function (input) { return input.checked }).length
+    var visibleCheckboxes = checkboxes.filter(function (input) { return !input.closest(".provider-copy-option").hidden })
+    var selectedVisible = visibleCheckboxes.filter(function (input) { return input.checked }).length
+    var selectedHidden = selected - selectedVisible
+    var enabled = state.configLoaded && !state.validationError && state.scope !== GLOBAL_SCOPE && !state.saving && !state.loading && checkboxes.length > 0
+    checkboxes.forEach(function (input) { input.disabled = !enabled })
+    $("providerCopyCount").textContent = "已选 " + selected + " / " + checkboxes.length + " 个渠道"
+      + (selectedHidden ? "（含 " + selectedHidden + " 个筛选外选择）" : "")
+    $("providerCopySelectAll").disabled = !enabled || visibleCheckboxes.length === 0 || selectedVisible === visibleCheckboxes.length
+    $("providerCopyClear").disabled = !enabled || selected === 0
+    $("copyProviderSettingsButton").disabled = !enabled || selected === 0
+    $("providerCopySourceNote").textContent = state.scope === GLOBAL_SCOPE
+      ? "请先选择一个渠道作为来源；全局默认策略不可直接复制。"
+      : "来源：" + ((state.providers.find(function (provider) { return provider.id === state.scope }) || {}).name || state.scope) + "。复制只覆盖所选渠道的当前草稿，保存后才写入 Magpie。"
   }
 
   function renderConfiguredChips(known) {
@@ -1149,6 +1269,7 @@
       btn.appendChild(dot)
       btn.appendChild(text)
       btn.addEventListener("click", function () {
+        if (state.scope !== id) state.copyTargets = []
         state.scope = id
         state.notice = null
         renderAll()
@@ -1171,14 +1292,14 @@
     var promptPreset = (policy.archive && policy.archive.promptPreset) || "zh-default"
     var promptPresetLabel = ARCHIVE_PROMPT_PRESET_LABELS[promptPreset] || promptPreset
     var promptCustomized = isArchivePromptsCustomized(policy.archive)
+    var language = promptPreset === "bilingual" ? "bilingual" : promptPreset.indexOf("en-") === 0 ? "en" : "zh"
+    $("promptPresetLanguage").value = language
+    $("promptPresetLength").value = promptPreset.endsWith("-concise") ? "concise" : "standard"
+    $("promptPresetLength").disabled = state.saving || state.loading || language === "bilingual"
+    $("promptPresetLanguage").disabled = state.saving || state.loading
     $("promptSettingsSummary").textContent = "折叠提示词 · " + promptPresetLabel
     $("promptCustomBadge").hidden = !promptCustomized
     $("resetPromptPresetBtn").disabled = !promptCustomized
-    document.querySelectorAll(".preset-btn[data-prompt-preset]").forEach(function (btn) {
-      var active = btn.dataset.promptPreset === promptPreset
-      btn.dataset.active = active ? "true" : "false"
-      btn.setAttribute("aria-pressed", String(active))
-    })
     $("sessionSettingsSummary").textContent = "会话切换 · " + ({ "on-epoch-or-compact": "折叠或压缩时切换（推荐）", "always-scoped": "按对话开头区分", "on-epoch": "仅折叠时切换", never: "不切换" }[policy.sessionKey.rotate] || "待选择")
   }
 
@@ -1188,12 +1309,17 @@
     renderPresetAndAdvancedState(wm)
 
     var isModelTurns = wm.stepCountMode !== "tool-calls"
-    $("stepModeHint").textContent = isModelTurns
-      ? "AI 一次回复里并行调多个工具只算 1 步，文字回复和归档确认也各算 1 步，与绝大多数渠道的实际拦截口径一致。"
-      : "按单条工具调用逐个计步（同一次并发调 5 个工具就算 5 步），普通文字回复不计入步数。"
+    var stepHelp = $("stepModeHint")
+    stepHelp.dataset.baseHelp = stepHelp.dataset.baseHelp || stepHelp.textContent
+    stepHelp.textContent = isModelTurns
+      ? "按 AI 输出段计数：并行工具合算 1 步，文字回复和归档确认也各算 1 步。"
+      : "按工具调用数计数：每次工具调用各算 1 次，普通文字回复不计入。"
+    $("wmMaxStepsHelp").textContent = isModelTurns
+      ? "范围：2–10000 步。默认按 AI 输出段计数：并行工具合算 1 步，文字回复也计 1 步。"
+      : "范围：2–10000 次。此模式按工具调用数计：每次工具调用各算 1 次，文字回复不计。"
 
     var turnsValid =
-      Number.isSafeInteger(wm.maxTurns) && wm.maxTurns >= 2 &&
+      Number.isSafeInteger(wm.maxTurns) && wm.maxTurns >= 2 && wm.maxTurns <= 1000 &&
       Number.isSafeInteger(wm.triggerTurns) && wm.triggerTurns >= 2 &&
       Number.isSafeInteger(wm.chunkTurns) && wm.chunkTurns >= 1 &&
       Number.isSafeInteger(wm.keepRecentTurns) && wm.keepRecentTurns >= 1 &&
@@ -1227,7 +1353,7 @@
     }
 
     var stepsValid =
-      Number.isSafeInteger(wm.maxSteps) && wm.maxSteps >= 2 &&
+      Number.isSafeInteger(wm.maxSteps) && wm.maxSteps >= 2 && wm.maxSteps <= 10000 &&
       Number.isSafeInteger(wm.triggerSteps) && wm.triggerSteps >= 2 &&
       Number.isSafeInteger(wm.chunkSteps) && wm.chunkSteps >= 1 &&
       Number.isSafeInteger(wm.keepRecentSteps) && wm.keepRecentSteps >= 0 &&
@@ -1260,8 +1386,14 @@
       $("stepBarKeep").style.width = "0%"
       $("stepBarBuffer").style.width = "0%"
       $("stepMeterText").textContent = "等待填写有效的步数上限"
-      $("previewStepSummary").textContent = "· 按步数：请输入不小于 2 的有效步数上限，系统会自动推算安全打包时机。"
+      $("previewStepSummary").textContent = "· 按步数：请输入 2 到 10000 之间的有效上限，系统会自动推算安全打包时机。"
     }
+    $("watermarkSummary").textContent =
+      (turnsValid ? "第 " + wm.triggerTurns + " 轮触发 · 至少留 " + wm.keepRecentTurns + " 轮" : "轮次设置待完善") +
+      " / " +
+      (stepsValid
+        ? (isModelTurns ? "第 " + wm.triggerSteps + " 步触发 · 至少留 " + wm.keepRecentSteps + " 步" : "第 " + wm.triggerSteps + " 次工具调用触发 · 至少留 " + wm.keepRecentSteps + " 次")
+        : "步数设置待完善")
   }
 
   function renderFormFromPolicy(policy) {
@@ -1494,6 +1626,7 @@
     $("removeProviderBtn").disabled = busy
     $("resetScopeButton").disabled = busy || !state.configLoaded
     document.querySelectorAll("#configuredChips button").forEach(function (button) { button.disabled = busy })
+    updateProviderCopyControls()
   }
 
   function renderJsonPreview() {
@@ -1549,7 +1682,10 @@
       var aliases = state.doc.aliases
       state.doc = Object.assign({}, nextPolicy, { providers: providers, aliases: aliases })
     } else {
-      state.doc.providers[state.scope] = buildSparseProviderOverride(state.doc, nextPolicy)
+      state.doc.providers[state.scope] = preserveProviderExtensions(
+        state.doc.providers[state.scope],
+        buildSparseProviderOverride(state.doc, nextPolicy),
+      )
     }
     renderProviderSelect()
     renderWatermarkPreview(nextPolicy)
@@ -2196,7 +2332,7 @@
   function handleFormInteraction(ev) {
     if (state.saving || state.loading) return
     var target = ev && ev.target
-    if (target && target.id === "providerSelect") return
+    if (target && ["providerSelect", "promptPresetLanguage", "promptPresetLength"].includes(target.id)) return
     if (ev && ev.type === "change") state.revealValidation = true
     if (target && target.id === "wmMaxTurns") {
       syncDerivedTurnsFromInput()
@@ -2215,8 +2351,60 @@
         navigateToView(link.hash)
       })
     })
+    $("providerCopySelectAll").addEventListener("click", function () {
+      $("providerCopyList").querySelectorAll('.provider-copy-option:not([hidden]) input[type="checkbox"]').forEach(function (input) { input.checked = true })
+      state.copyTargets = Array.from($("providerCopyList").querySelectorAll('input[type="checkbox"]:checked')).map(function (input) { return input.value })
+      updateProviderCopyControls()
+    })
+    $("providerCopyClear").addEventListener("click", function () {
+      $("providerCopyList").querySelectorAll('input[type="checkbox"]').forEach(function (input) { input.checked = false })
+      state.copyTargets = []
+      updateProviderCopyControls()
+    })
+    $("providerCopyList").addEventListener("change", function () {
+      state.copyTargets = Array.from($("providerCopyList").querySelectorAll('input[type="checkbox"]:checked')).map(function (input) { return input.value })
+      updateProviderCopyControls()
+    })
+    $("providerCopySearch").addEventListener("input", filterProviderCopyTargets)
+    $("copyProviderSettingsButton").addEventListener("click", function () {
+      if (state.saving || state.loading || state.scope === GLOBAL_SCOPE) return
+      state.copyDialogTargets = Array.from($("providerCopyList").querySelectorAll('input[type="checkbox"]:checked')).map(function (input) { return input.value })
+      if (!state.copyDialogTargets.length) return
+      state.copySource = state.scope
+      var source = mergePolicy(state.doc, state.doc.providers[state.copySource] || null)
+      var sourceName = (state.providers.find(function (item) { return item.id === state.copySource }) || {}).name || state.copySource
+      var sourceMode = source.watermarks.stepCountMode === "tool-calls" ? "工具调用数" : "AI 输出段"
+      $("providerCopyDialogPreview").textContent = "来源策略：" + (source.enabled ? "已启用" : "未启用") + " · " + source.watermarks.maxTurns + " 轮 / " + source.watermarks.maxSteps + " 步 · " + sourceMode + "计数 · " + source.protocols.join("、")
+      $("providerCopyDialogTargets").textContent = "来源“" + sourceName + "”将复制到：" + state.copyDialogTargets.map(function (id) {
+        var target = state.providers.find(function (item) { return item.id === id })
+        return target && target.name && target.name !== id ? id + "（" + target.name + "）" : id
+      }).join("、")
+      $("providerCopyDialog").returnValue = ""
+      $("providerCopyDialog").showModal()
+    })
+    $("providerCopyDialog").addEventListener("close", function () {
+      var dialog = $("providerCopyDialog")
+      var result = dialog.returnValue
+      dialog.returnValue = ""
+      if (result !== "copy" || !state.copySource || state.copySource !== state.scope) {
+        state.copyDialogTargets = []
+        state.copySource = null
+        return
+      }
+      var source = mergePolicy(state.doc, state.doc.providers[state.copySource] || null)
+      state.copyDialogTargets.forEach(function (id) {
+        state.doc.providers[id] = copyProviderPolicy(state.doc, source, state.doc.providers[id], state.doc.providers[state.copySource])
+      })
+      state.copyTargets = []
+      state.copyDialogTargets = []
+      state.copySource = null
+      state.notice = { text: "已复制到所选渠道的草稿；保存配置后才会写入 Magpie。", tone: "success", footer: "渠道草稿已更新，尚未保存" }
+      renderAll()
+      $("providerCopySelectAll").focus({ preventScroll: true })
+    })
     $("providerSelect").addEventListener("change", function (ev) {
       if (state.saving || state.loading) return
+      if (state.scope !== ev.target.value) state.copyTargets = []
       state.scope = ev.target.value
       state.notice = null
       state.diagnostics.page = 0
@@ -2286,19 +2474,19 @@
       })
     })
 
-    document.querySelectorAll(".preset-btn[data-prompt-preset]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        if (state.saving || state.loading) return
-        var key = btn.dataset.promptPreset
-        var preset = ARCHIVE_PROMPT_PRESETS[key]
-        if (!preset) return
-        $("promptSettingsPanel").dataset.promptPreset = key
-        $("archiveWholeTurnNote").value = preset.wholeTurnNote
-        $("archiveIntraTurnNote").value = preset.intraTurnNote
-        $("archiveAckTemplate").value = preset.ackTemplate
-        commitFormToDoc()
-      })
-    })
+    function applyPromptPreset() {
+      if (state.saving || state.loading) return
+      var key = promptPresetKey($("promptPresetLanguage").value, $("promptPresetLength").value)
+      var preset = ARCHIVE_PROMPT_PRESETS[key]
+      if (!preset) return
+      $("promptSettingsPanel").dataset.promptPreset = key
+      $("archiveWholeTurnNote").value = preset.wholeTurnNote
+      $("archiveIntraTurnNote").value = preset.intraTurnNote
+      $("archiveAckTemplate").value = preset.ackTemplate
+      commitFormToDoc()
+    }
+    $("promptPresetLanguage").addEventListener("change", applyPromptPreset)
+    $("promptPresetLength").addEventListener("change", applyPromptPreset)
 
     $("resetPromptPresetBtn").addEventListener("click", function () {
       if (state.saving || state.loading) return

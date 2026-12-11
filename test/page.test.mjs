@@ -127,7 +127,13 @@ test("page/app.js 默认值、自动推算水位、预设与后端配置校验�
   const bad = logic.mergePolicy(logic.DEFAULTS, {
     watermarks: { maxTurns: 20, triggerTurns: 16, chunkTurns: 15, keepRecentTurns: 3 },
   })
-  assert.ok(logic.validateMergedPolicy(bad), "chunkTurns 越界应返回中文错误")
+  assert.equal(logic.getPolicyValidation(bad).field, "wmChunkTurns")
+
+  const tooManyTurns = logic.mergePolicy(logic.DEFAULTS, { watermarks: logic.deriveWatermarksFromLimits(1001, 100) })
+  const tooManySteps = logic.mergePolicy(logic.DEFAULTS, { watermarks: logic.deriveWatermarksFromLimits(20, 10001) })
+  assert.equal(logic.getPolicyValidation(tooManyTurns).field, "wmMaxTurns")
+  assert.equal(logic.getPolicyValidation(tooManySteps).field, "wmMaxSteps")
+  assert.equal(logic.validateMergedPolicy(logic.mergePolicy(logic.DEFAULTS, { watermarks: logic.deriveWatermarksFromLimits(1000, 10000) })), null)
 
   const emptyNum = logic.mergePolicy(logic.DEFAULTS, {
     watermarks: { maxTurns: NaN },
@@ -272,6 +278,31 @@ test("请求对比图按范围与协议口径隔离，最多保留最近十二�
     { enabled: true, archive: { media: "keep" }, responses: { convertWebSearchOnFold: false } },
   )
 
+  const sourceOverride = {
+    enabled: true,
+    customSourceField: { keep: true },
+    customProviderField: { value: "source" },
+  }
+  const copied = logic.copyProviderPolicy(baseDoc, customMedia, {
+    enabled: false,
+    watermarks: { customWatermark: "keep" },
+    archive: { prompts: { customPromptField: "keep" } },
+    customProviderField: { value: "target" },
+  }, sourceOverride)
+  assert.deepEqual(JSON.parse(JSON.stringify(copied)), {
+    enabled: true,
+    archive: { media: "keep", prompts: { customPromptField: "keep" } },
+    responses: { convertWebSearchOnFold: false },
+    watermarks: { customWatermark: "keep" },
+    customProviderField: { value: "target" },
+    customSourceField: { keep: true },
+  })
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logic.copyProviderPolicy(baseDoc, customMedia, copied, sourceOverride))),
+    JSON.parse(JSON.stringify(copied)),
+    "反复复制同一策略应保持幂等",
+  )
+
   // 全局自定义提示词后，单渠道切到英文预设不应串入全局中文自定义文案，且稀疏保存可精确还原
   const customGlobalDoc = logic.mergePolicy(baseDoc, {
     archive: {
@@ -285,6 +316,15 @@ test("请求对比图按范围与协议口径隔离，最多保留最近十二�
   assert.equal(logic.isArchivePromptsCustomized(enProviderPolicy.archive), false)
   const sparseEn = JSON.parse(JSON.stringify(logic.buildSparseProviderOverride(customGlobalDoc, enProviderPolicy)))
   assert.deepEqual(sparseEn, { enabled: true, archive: { promptPreset: "en-default" } })
+  for (const [language, length, preset] of [
+    ["zh", "standard", "zh-default"],
+    ["zh", "concise", "zh-concise"],
+    ["en", "standard", "en-default"],
+    ["en", "concise", "en-concise"],
+    ["bilingual", "standard", "bilingual"],
+  ]) {
+    assert.equal(logic.promptPresetKey(language, length), preset, "提示词语言和长度应映射到预设 " + preset)
+  }
   assert.deepEqual(
     JSON.parse(JSON.stringify(logic.mergePolicy(customGlobalDoc, sparseEn).archive)),
     JSON.parse(JSON.stringify(enProviderPolicy.archive)),
@@ -514,8 +554,8 @@ test("页面所有下拉框复用统一容器和箭头，保留原生选择控�
   const wrappedSelects = Array.from(html.matchAll(
     /<div class="select-wrap">\s*<select\b[^>]*id="([^"]+)"[^>]*>[\s\S]*?<\/select>\s*<svg class="chevron"[^>]*aria-hidden="true"[^>]*>/g,
   ), (match) => match[1])
-  assert.deepEqual(selects, ["providerSelect", "wmStepCountMode", "anthTurnMode", "diagnosticsEventFilter"])
-  assert.deepEqual(wrappedSelects, selects, "所有下拉框应使用相同的装饰箭头而非系统默认外观")
+  assert.deepEqual(selects, ["providerSelect", "wmStepCountMode", "promptPresetLanguage", "promptPresetLength", "anthTurnMode", "diagnosticsEventFilter"])
+  assert.deepEqual(wrappedSelects, ["providerSelect", "wmStepCountMode", "anthTurnMode", "diagnosticsEventFilter"], "提示词预设下拉框保持原生外观")
   assert.match(css, /\.scope-bar > \.select-wrap\s*\{\s*flex: 1 1 260px;/, "渠道栏的横向伸展不应影响纵向表单字段的高度")
 })
 
@@ -531,6 +571,7 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   for (const id of referencedIds) {
     assert.ok(html.includes('id="' + id + '"'), "page/index.html 缺失元素 id=" + id)
   }
+  const logic = loadPageLogic()
   assert.ok(html.includes('class="concept-guide"'), "page/index.html 应包含一轮/一步概念速览卡")
   assert.ok(html.includes('id="wmAdvancedPanel"'), "page/index.html 应将高级水位微调参数默认折叠")
   for (const mode of ["omit-inline", "omit", "keep"]) {
@@ -539,11 +580,14 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
       "page/index.html 应提供归档媒体策略 " + mode,
     )
   }
-  for (const preset of ["zh-default", "zh-concise", "en-default", "en-concise", "bilingual"]) {
-    assert.ok(
-      html.includes('data-prompt-preset="' + preset + '"'),
-      "page/index.html 应提供折叠提示词预设 " + preset,
-    )
+  for (const [language, length, preset] of [
+    ["zh", "standard", "zh-default"],
+    ["zh", "concise", "zh-concise"],
+    ["en", "standard", "en-default"],
+    ["en", "concise", "en-concise"],
+    ["bilingual", "standard", "bilingual"],
+  ]) {
+    assert.equal(logic.promptPresetKey(language, length), preset, "提示词语言和长度应映射到预设 " + preset)
   }
   assert.ok(css.includes("field-sizing: content"), "提示词输入框应支持随内容自动调整高度")
   const bridgeIdx = html.indexOf('<script src="_magpie/bridge.js"></script>')
@@ -573,6 +617,23 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
       html.indexOf('class="compact-details log-trend-details"') < html.indexOf('class="diagnostics-cache-summary"'),
     "日志摘要、筛选与列表应先于次要趋势和缓存明细展示",
   )
+  assert.ok(html.includes('id="providerCopyList"'), "配置页应提供跨渠道复制目标列表")
+  assert.ok(html.includes('id="providerCopyDialog"'), "复制覆盖现有配置前应确认")
+  assert.ok(html.includes('id="providerCopyDialogPreview"'), "确认前应预览来源策略摘要")
+  assert.ok(html.includes('id="providerCopySearch"'), "多个目标渠道应可搜索筛选")
+  assert.ok(html.includes('id="providerCopyNoResults"'), "搜索无结果时应提供说明")
+  assert.ok(app.includes("个筛选外选择"), "筛选时应持续提示隐藏的已选渠道")
+  assert.ok(app.includes('$("providerCopySelectAll").focus({ preventScroll: true })'), "确认复制后应恢复到可继续操作的复制控件")
+  assert.ok(html.includes('aria-describedby="wmMaxStepsHelp"'), "步数口径说明应关联到输入框")
+  assert.ok(app.includes('copyProviderPolicy(state.doc, source, state.doc.providers[id], state.doc.providers[state.copySource])'), "复制应保留来源和目标渠道的未知扩展字段")
+  assert.ok(css.includes(".provider-copy-panel[hidden]"), "未选渠道来源时应隐藏复制面板")
+  assert.ok(css.includes(".provider-copy-option[hidden]"), "搜索隐藏的渠道仍应可通过清除搜索恢复")
+  assert.ok(css.includes("#providerCopyDialogPreview"), "复制确认框应展示策略摘要")
+  assert.ok(css.includes(".prompt-preset-controls"), "提示词语言和长度选择应形成紧凑分组")
+  assert.ok(css.includes(".advanced-subsection"), "高级控制应按任务分组折叠")
+  assert.ok(css.includes(".settings-enable"), "会话折叠开关应紧邻限值设置")
+  assert.ok(css.includes(".settings-panel .field-help"), "配置字段帮助文本应使用增强后的可读字号")
+  assert.ok(css.includes("--muted: var(--magpie-muted"), "主题辅助文字应继续服从 Magpie 色彩 token")
   assert.ok(html.includes('<meter class="visually-hidden"'), "仪表应保留可访问的原生计量语义")
   assert.ok(html.includes('id="diagnosticsChart"'), "最近请求应有前后计数对比图")
   assert.ok(html.includes('id="diagnosticsChartData"'), "图表应提供可展开的数据表替代")
