@@ -145,6 +145,48 @@ test("page/app.js 默认值、自动推算水位、预设与后端配置校验�
   })
   assert.ok(logic.validateMergedPolicy(badMode), "非法 stepCountMode 应返回中文错误")
 
+  const badTriggerVsTarget = logic.mergePolicy(logic.DEFAULTS, {
+    mode: "client-compact",
+    clientCompact: { targetTokens: 20000, triggerInputTokens: 20000 },
+  })
+  assert.equal(logic.getPolicyValidation(badTriggerVsTarget).field, "ccTriggerInputTokens", "触发阈值大于等于目标用量应被拦截")
+
+  // F1: 按模式隔离校验——隐藏字段不得阻断当前模式的合法配置
+  const ccLowTrigger = logic.mergePolicy(logic.DEFAULTS, {
+    mode: "client-compact",
+    watermarks: { maxTurns: 20, triggerTurns: 2, keepRecentTurns: 3, maxSteps: 100, triggerSteps: 2, keepRecentSteps: 10, maxArchiveChunks: 99 },
+  })
+  assert.equal(logic.validateMergedPolicy(ccLowTrigger), null, "client-compact 模式下隐藏的折叠字段不应触发伪校验错误")
+
+  const foldWithHiddenCcError = logic.mergePolicy(logic.DEFAULTS, {
+    mode: "fold",
+    clientCompact: { targetTokens: 20000, triggerInputTokens: 25000 },
+  })
+  assert.equal(logic.validateMergedPolicy(foldWithHiddenCcError), null, "fold 模式下隐藏的 clientCompact 字段不应触发伪校验错误")
+
+  // F16: client-compact 模式下 isAdvancedWatermarksCustomized 仅检查可见的触发时机与步数算法
+  const ccHiddenArchiveDiff = logic.mergePolicy(logic.DEFAULTS, {
+    mode: "client-compact",
+    watermarks: { maxArchiveChunks: 12, chunkTurns: 10, keepRecentTurns: 5 },
+  })
+  assert.equal(logic.isAdvancedWatermarksCustomized(ccHiddenArchiveDiff.watermarks, "client-compact"), false)
+  assert.equal(logic.isAdvancedWatermarksCustomized(ccHiddenArchiveDiff.watermarks, "fold"), true)
+  const ccVisibleTriggerDiff = logic.mergePolicy(logic.DEFAULTS, {
+    mode: "client-compact",
+    watermarks: { triggerTurns: 14 },
+  })
+  assert.equal(logic.isAdvancedWatermarksCustomized(ccVisibleTriggerDiff.watermarks, "client-compact"), true)
+
+  const tooManyArchiveChunks = logic.mergePolicy(logic.DEFAULTS, {
+    watermarks: { maxArchiveChunks: 33 },
+  })
+  assert.equal(logic.getPolicyValidation(tooManyArchiveChunks).field, "wmMaxArchiveChunks", "档案数超 32 应被拦截")
+
+  const tooLargeArchiveBytes = logic.mergePolicy(logic.DEFAULTS, {
+    watermarks: { maxArchiveBytes: 4097 * 1024 },
+  })
+  assert.equal(logic.getPolicyValidation(tooLargeArchiveBytes).field, "wmMaxArchiveKB", "档案体积超 4096 KB 应被拦截")
+
   assert.deepEqual(Array.from(logic.parseListInput("codex, claude-code\nopencode")), ["codex", "claude-code", "opencode"])
 })
 
@@ -541,22 +583,21 @@ test("渠道配置保留下拉选择入口，移除手动输入与添加按钮�
   const css = fs.readFileSync(path.join(rootDir, "page/style.css"), "utf8")
   assert.ok(html.includes('id="providerSelect"'), "下拉选择渠道入口应保留")
   assert.ok(html.includes('id="removeProviderBtn"'), "已有渠道配置仍应允许移除")
-  assert.ok(html.includes("选择渠道 → 开启折叠 → 保存"), "应说明选择渠道后直接配置的路径")
+  assert.ok(html.includes("选择渠道 → 开启策略 → 保存"), "应说明选择渠道后直接配置的路径")
   for (const removed of ["customProviderInput", "addProviderBtn", "manual-provider-row"]) {
     assert.ok(![html, app, css].some((source) => source.includes(removed)), "不应残留手动添加入口或引用：" + removed)
   }
 })
 
-test("页面所有下拉框复用统一容器和箭头，保留原生选择控件", () => {
+test("页面所有下拉框统一使用原生选择控件与系统箭头，不叠加自定义双箭头", () => {
   const html = fs.readFileSync(path.join(rootDir, "page/index.html"), "utf8")
   const css = fs.readFileSync(path.join(rootDir, "page/style.css"), "utf8")
   const selects = Array.from(html.matchAll(/<select\b[^>]*id="([^"]+)"/g), (match) => match[1])
-  const wrappedSelects = Array.from(html.matchAll(
-    /<div class="select-wrap">\s*<select\b[^>]*id="([^"]+)"[^>]*>[\s\S]*?<\/select>\s*<svg class="chevron"[^>]*aria-hidden="true"[^>]*>/g,
-  ), (match) => match[1])
   assert.deepEqual(selects, ["draftRecoverySelect", "providerSelect", "wmStepCountMode", "promptPresetLanguage", "promptPresetLength", "anthTurnMode", "diagnosticsEventFilter"])
-  assert.deepEqual(wrappedSelects, ["providerSelect", "wmStepCountMode", "anthTurnMode", "diagnosticsEventFilter"], "提示词预设下拉框保持原生外观")
-  assert.match(css, /\.scope-bar > \.select-wrap\s*\{\s*flex: 1 1 260px;/, "渠道栏的横向伸展不应影响纵向表单字段的高度")
+  assert.ok(!html.includes('class="chevron"'), "不应再叠加自定义 SVG .chevron 箭头以免 WebView 出现双箭头")
+  assert.ok(!html.includes('class="select-wrap"'), "不应残留 .select-wrap 自定义箭头包装")
+  assert.match(css, /\.scope-bar > \.scope-select-field\s*\{\s*flex: 1\.4 1 260px;/, "渠道栏的编辑范围字段应保持横向伸展与对齐")
+  assert.ok(html.includes('<label for="providerSelect" id="providerSelectLabel">编辑范围</label>'), "编辑范围下拉框应有可见标签")
 })
 
 test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引用的全部 DOM 元素 ID", () => {
@@ -630,7 +671,19 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   assert.ok(app.includes('draftStorage.write(value)'), "刷新后应能恢复备份草稿")
   assert.ok(app.includes('btn.setAttribute("aria-pressed"'), "预设按钮应向辅助技术提供选中状态")
   assert.ok(css.includes('input::placeholder'), "占位文字应统一使用明暗主题可读颜色")
-  assert.match(css, /input::placeholder,[\s\S]*?color:\s*var\(--fg\)/, "占位文字应直接沿用正文的高对比度主题色")
+  assert.match(css, /input::placeholder,[\s\S]*?color:\s*var\(--placeholder\)/, "占位文字应使用高可读性次级语义色")
+  assert.ok(css.includes('color-scheme: light dark'), "页面应声明明暗主题 color-scheme")
+  assert.match(css, /:root\[data-theme="dark"\][\s\S]*?--bg:\s*var\(--magpie-bg,/, "暗色模式应提供独立背景与前景色兜底")
+  assert.ok(css.includes('@media (prefers-color-scheme: dark)'), "暗色语义色板应支持系统暗色媒体查询回退")
+  assert.ok(css.includes('.compact-flow-guide > .example-tag'), "工作流程标签应收缩为内容宽度不被 Grid 拉伸")
+  assert.ok(html.includes('class="skip-link"'), "顶部应提供跳至主内容快捷链接")
+  assert.ok(html.includes('class="token-preset-bar"'), "客户端原生压缩应提供常用上下文阈值快选按钮")
+  assert.ok(html.includes('class="compact-flow-steps"'), "原生压缩工作流程应使用语义化步骤列表")
+  assert.ok(html.includes('id="scopeQuickGuide"'), "全局关闭态应提供受限渠道快速选择引导")
+  assert.ok(html.includes('id="advancedCustomBadge"'), "高级选项应提供偏离默认状态徽章")
+  assert.ok(html.includes('role="radiogroup" aria-label="会话切换策略"'), "会话切换单选组应具备 radiogroup 语义")
+  assert.ok(html.indexOf('id="wmMaxTurns"') < html.indexOf('id="clientCompactSettingsPanel"'), "核心轮次上限应位于高级压缩参数之前")
+  assert.ok(!app.includes('if (enabled) tokenInput.focus()'), "勾选上下文阈值开关不应强制劫持键盘焦点")
   assert.match(css, /@media \(max-width:\s*599px\)[\s\S]*?font-size:\s*max\(16px,\s*1em\)/, "手机输入框应至少 16px，避免聚焦输入时自动放大页面")
   assert.ok(app.includes("个筛选外选择"), "筛选时应持续提示隐藏的已选渠道")
   assert.ok(app.includes('$("providerCopySelectAll").focus({ preventScroll: true })'), "确认复制后应恢复到可继续操作的复制控件")
@@ -667,4 +720,11 @@ test("page/index.html 包含概念速览、折叠高级微调区及 app.js 引�
   assert.ok(!app.includes('refreshLogsButton").disabled = logs.loading'), "刷新期间不应禁用并移走当前焦点")
   assert.ok(css.includes(".diagnostics-filters .check-card"), "日志筛选卡应有触屏尺寸")
   assert.ok(css.includes(".diagnostics .section-head h2 { font-size: 20px"), "日志页标题层级应高于正文")
+  for (const id of ["offlinePreviewBanner", "optEnabledStatePill", "turnTriggerMark", "stepTriggerMark", "archiveBehaviorPanel", "promptLengthDisabledHint", "subBadgeSessionKey", "subBadgeCompaction", "subBadgeCompat", "subBadgeFilters", "jumpToProviderCopyBtn", "resetScopeHint"]) {
+    assert.ok(html.includes('id="' + id + '"'), "1C/2A/3A 改造后应包含元素 id=" + id)
+  }
+  assert.ok(!html.includes('id="resetScopeButton" aria-label='), "重置按钮不应使用固定 aria-label 覆盖动态按钮文字")
+  assert.ok(html.includes('id="resetScopeButton" aria-describedby="resetScopeHint"'), "重置按钮应通过 aria-describedby 关联补充说明")
+  assert.ok(app.includes("MAX_UNDO_STEPS = 5"), "应提供 5 步安全撤销栈")
+  assert.ok(css.includes("min-width: 44px"), "移动端上下文快选按钮应满足 44px 触控目标宽度")
 })

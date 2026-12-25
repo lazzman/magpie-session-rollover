@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 const MARKER = "[session-rollover]"
 const METRIC_FIELDS = ["rawTurns", "rawSteps", "rawVisibleTurns", "finalVisibleTurns", "finalVisibleSteps", "archiveChunkCount", "intraTurnChunkCount"]
-const FLAG_FIELDS = ["modified", "folded", "compactionDetected", "historyResetDetected", "sessionKeyRotated"]
+const FLAG_FIELDS = ["modified", "folded", "compactionDetected", "historyResetDetected", "sessionKeyRotated", "clientCompactTriggered"]
 const USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]
 const KNOWN_COMPACTION_MARKERS = new Set([
   "claude-code-compact",
@@ -84,8 +84,14 @@ function parseLineInternal(line) {
   for (const field of FLAG_FIELDS) {
     if (typeof raw[field] === "boolean") report[field] = raw[field]
   }
-  for (const field of ["stepCountMode", "archiveMediaMode", "archivePromptPreset", "generationTag", "skipped"]) {
+  for (const field of ["mode", "stepCountMode", "archiveMediaMode", "archivePromptPreset", "generationTag", "skipped", "clientCompactReason"]) {
     if (typeof raw[field] === "string") report[field] = raw[field].slice(0, 80)
+  }
+  if (Number.isSafeInteger(raw.clientCompactTargetTokens) && raw.clientCompactTargetTokens > 0) {
+    report.clientCompactTargetTokens = raw.clientCompactTargetTokens
+  }
+  if (Number.isSafeInteger(raw.clientCompactTriggerInputTokens) && raw.clientCompactTriggerInputTokens >= 0) {
+    report.clientCompactTriggerInputTokens = raw.clientCompactTriggerInputTokens
   }
   const compactionMarker = sanitizeCompactionMarker(raw.textCompactionMarker)
   if (compactionMarker) report.textCompactionMarker = compactionMarker

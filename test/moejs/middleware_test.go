@@ -313,3 +313,213 @@ func TestModelTurnsPrecisionCountingInRealMoejs(t *testing.T) {
 		t.Fatalf("moejs 折叠后剩余串行工具调用数应 < 90，实际 %d", callCount)
 	}
 }
+
+func TestClientCompactModeInRealMoejs(t *testing.T) {
+	rt, mod := loadLinkedMiddleware(t)
+	onProvider, err := mod.Hook("onProvider")
+	if err != nil {
+		t.Fatalf("查找 onProvider 失败: %v", err)
+	}
+	onEvent, err := mod.Hook("onEvent")
+	if err != nil {
+		t.Fatalf("查找 onEvent 失败: %v", err)
+	}
+
+	// 验证 events 白名单导出包含终态事件与空串 ""
+	evExport, ok := rt.Export("events")
+	if !ok {
+		t.Fatalf("未导出 events 白名单")
+	}
+	evGo, err := rt.ToGo(evExport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evList, ok := evGo.([]any)
+	if !ok || len(evList) == 0 {
+		t.Fatalf("events 应为非空数组，实际: %#v", evGo)
+	}
+	hasEmpty := false
+	hasCompleted := false
+	for _, item := range evList {
+		if s, ok := item.(string); ok {
+			if s == "" {
+				hasEmpty = true
+			}
+			if s == "response.completed" {
+				hasCompleted = true
+			}
+		}
+	}
+	if !hasEmpty || !hasCompleted {
+		t.Fatalf("events 应包含 response.completed 与空串 \"\"，实际: %#v", evList)
+	}
+
+	// 构造 76 步串行工具调用请求，验证 client-compact 在 moejs 中零篡改请求体并在 onEvent 抬高至默认 990000
+	input := []any{
+		map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "long task"}}},
+	}
+	for i := 1; i <= 76; i++ {
+		cid := "c_" + string(rune('0'+(i/10)%10)) + string(rune('0'+i%10))
+		input = append(input,
+			map[string]any{"type": "function_call", "call_id": cid, "name": "t", "arguments": "{}"},
+			map[string]any{"type": "function_call_output", "call_id": cid, "output": "ok"},
+		)
+	}
+
+	options := map[string]any{
+		"enabled": false,
+		"providers": map[string]any{
+			"free": map[string]any{
+				"enabled": true,
+				"mode":    "client-compact",
+				"watermarks": map[string]any{
+					"maxTurns":     100,
+					"triggerTurns": 80,
+					"chunkTurns":   60,
+					"maxSteps":     100,
+					"triggerSteps": 76,
+					"chunkSteps":   60,
+				},
+			},
+		},
+	}
+	bodyVal, err := rt.FromGo(map[string]any{"model": "group/gemini-4-neon", "prompt_cache_key": "cc-sess-1", "input": input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctxVal, err := rt.FromGo(map[string]any{
+		"protocol": "responses",
+		"agent":    "codex",
+		"model":    "group/gemini-4-neon",
+		"path":     "/v1/responses",
+		"options":  options,
+		"state":    map[string]any{},
+		"provider": map[string]any{"id": "free", "model": "gpt-6.3-astra"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. onProvider 必须返回 undefined (-> nil)，绝不改写请求体
+	provOut, err := rt.Call(onProvider, bodyVal, ctxVal)
+	if err != nil {
+		t.Fatalf("moejs 调用 onProvider 失败: %v", err)
+	}
+	provGo, err := rt.ToGo(provOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provGo != nil {
+		t.Fatalf("client-compact 模式下 onProvider 必须返回 undefined，实际: %#v", provGo)
+	}
+
+	// 2. onEvent 命中 response.completed 时抬高 usage 到默认 990000
+	evVal, err := rt.FromGo(map[string]any{
+		"type": "response.completed",
+		"response": map[string]any{
+			"id":     "resp_76",
+			"status": "completed",
+			"usage": map[string]any{
+				"input_tokens":  40000,
+				"output_tokens": 500,
+				"total_tokens":  40500,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evOut, err := rt.Call(onEvent, evVal, ctxVal)
+	if err != nil {
+		t.Fatalf("moejs 调用 onEvent 失败: %v", err)
+	}
+	evOutGo, err := rt.ToGo(evOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evMap, ok := evOutGo.(map[string]any)
+	if !ok {
+		t.Fatalf("期望 onEvent 返回修改后的事件对象，实际: %#v", evOutGo)
+	}
+	respMap, _ := evMap["response"].(map[string]any)
+	usageMap, _ := respMap["usage"].(map[string]any)
+	if gotIn, _ := usageMap["input_tokens"].(int64); gotIn != 990000 {
+		if gotFloat, _ := usageMap["input_tokens"].(float64); gotFloat != 990000 {
+			t.Fatalf("期望 input_tokens 抬高至 990000，实际: %#v", usageMap["input_tokens"])
+		}
+	}
+
+	// 3. 验证按上下文大小阈值（triggerInputTokens=20000）在仅 2 步时也能触发
+	shortInput := []any{
+		map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "short task"}}},
+		map[string]any{"type": "function_call", "call_id": "c_1", "name": "t", "arguments": "{}"},
+		map[string]any{"type": "function_call_output", "call_id": "c_1", "output": "ok"},
+	}
+	tokOptions := map[string]any{
+		"enabled": false,
+		"providers": map[string]any{
+			"free": map[string]any{
+				"enabled": true,
+				"mode":    "client-compact",
+				"clientCompact": map[string]any{
+					"targetTokens":       990000,
+					"triggerInputTokens": 20000,
+					"retryEverySteps":    4,
+				},
+			},
+		},
+	}
+	shortBodyVal, err := rt.FromGo(map[string]any{"model": "group/gemini-4-neon", "prompt_cache_key": "cc-tok-moejs", "input": shortInput})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokCtxVal, err := rt.FromGo(map[string]any{
+		"protocol": "responses",
+		"agent":    "codex",
+		"model":    "group/gemini-4-neon",
+		"path":     "/v1/responses",
+		"options":  tokOptions,
+		"state":    map[string]any{},
+		"provider": map[string]any{"id": "free", "model": "gpt-6.3-astra"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Call(onProvider, shortBodyVal, tokCtxVal); err != nil {
+		t.Fatalf("moejs token 触发 onProvider 失败: %v", err)
+	}
+	tokEvVal, err := rt.FromGo(map[string]any{
+		"type": "response.completed",
+		"response": map[string]any{
+			"id":     "resp_tok_20k",
+			"status": "completed",
+			"usage": map[string]any{
+				"input_tokens":  21000,
+				"output_tokens": 300,
+				"total_tokens":  21300,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokEvOut, err := rt.Call(onEvent, tokEvVal, tokCtxVal)
+	if err != nil {
+		t.Fatalf("moejs token 触发 onEvent 失败: %v", err)
+	}
+	tokEvGo, err := rt.ToGo(tokEvOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokEvMap, ok := tokEvGo.(map[string]any)
+	if !ok {
+		t.Fatalf("期望 21000 >= 20000 触发 usage 抬高，实际: %#v", tokEvGo)
+	}
+	tokRespMap, _ := tokEvMap["response"].(map[string]any)
+	tokUsageMap, _ := tokRespMap["usage"].(map[string]any)
+	if gotIn, _ := tokUsageMap["input_tokens"].(int64); gotIn != 990000 {
+		if gotFloat, _ := tokUsageMap["input_tokens"].(float64); gotFloat != 990000 {
+			t.Fatalf("期望 token 触发后 input_tokens 抬高至 990000，实际: %#v", tokUsageMap["input_tokens"])
+		}
+	}
+}

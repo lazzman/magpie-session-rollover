@@ -15,6 +15,10 @@ import {
 } from "./lib/config.js"
 import { isPlainObject } from "./lib/hash.js"
 import { runSessionRollover } from "./lib/engine.js"
+import { applyClientCompactToEvent, applyClientCompactToResponse } from "./lib/client-compact.js"
+
+// 仅订阅终态与错误事件，并保留空事件名 "" 以兼容无 event: 行的 Chat Completions / Responses 流
+export const events = ["response.completed", "response.failed", "message_start", "message_delta", ""]
 
 let nextLogSeq = 0
 
@@ -103,6 +107,7 @@ export function onRequest(body, ctx) {
       state.log = Boolean(policy.log)
       state.logSeq = seq
       state.report = result.report
+      state.clientCompact = result.clientCompact || null
     }
     logReport(policy, "request", result.report, seq)
     return result.modified ? result.body : undefined
@@ -129,6 +134,12 @@ export function onProvider(body, ctx) {
     if (state && state.appliedAt === "request") {
       return
     }
+    // Failover 隔离：每次尝试新渠道前清空上一次尝试留下的响应侧指令，防止误污染其他渠道响应
+    if (state) {
+      state.providerId = providerId || null
+      state.clientCompact = null
+      state.report = null
+    }
 
     const scoped = hasProviderPolicies(rawOptions)
     if (scoped && !providerId) {
@@ -153,6 +164,7 @@ export function onProvider(body, ctx) {
       state.log = Boolean(policy.log)
       state.logSeq = seq
       state.report = result.report
+      state.clientCompact = result.clientCompact || null
     }
     logReport(policy, "provider", result.report, seq)
     return result.modified ? result.body : undefined
@@ -167,28 +179,65 @@ export function onProvider(body, ctx) {
   }
 }
 
+export function onEvent(ev, ctx) {
+  try {
+    const state = ctx?.state?.sessionRollover
+    const directive = state?.clientCompact
+    if (!directive) return
+    const res = applyClientCompactToEvent(ev, directive)
+    if (!res.modified) return
+    if (state.log && typeof console !== "undefined" && typeof console.log === "function") {
+      console.log(
+        "[session-rollover]",
+        JSON.stringify({
+          phase: "event",
+          mode: "client-compact",
+          protocol: directive.protocol,
+          provider: state.report?.provider ?? state.providerId ?? "global",
+          seq: state.logSeq ?? null,
+          action: res.action,
+          reason: res.triggerReason ?? directive.reason ?? null,
+          actualInputTokens: res.actualInputTokens ?? null,
+          targetTokens: directive.targetTokens,
+        }),
+      )
+    }
+    return res.event
+  } catch {
+    return
+  }
+}
+
 export function onResponse(body, ctx) {
   try {
     const state = ctx?.state?.sessionRollover
-    if (!state || !state.report) return
-    const usage = body?.usage ?? body?.response?.usage ?? body?.message?.usage
-    if (isPlainObject(usage)) {
-      state.lastUsage = usage
-      if (state.log && typeof console !== "undefined" && typeof console.log === "function") {
-        const normalized = normalizeUsageMetrics(usage)
-        if (normalized) {
-          console.log(
-            "[session-rollover]",
-            JSON.stringify({
-              phase: "response",
-              protocol: state.report.protocol,
-              provider: state.report.provider,
-              generationTag: state.report.generationTag,
-              seq: state.logSeq ?? null,
-              usage: normalized,
-            }),
-          )
+    if (!state) return
+    if (state.report) {
+      const usage = body?.usage ?? body?.response?.usage ?? body?.message?.usage
+      if (isPlainObject(usage)) {
+        state.lastUsage = usage
+        if (state.log && typeof console !== "undefined" && typeof console.log === "function") {
+          const normalized = normalizeUsageMetrics(usage)
+          if (normalized) {
+            console.log(
+              "[session-rollover]",
+              JSON.stringify({
+                phase: "response",
+                protocol: state.report.protocol,
+                provider: state.report.provider,
+                generationTag: state.report.generationTag,
+                seq: state.logSeq ?? null,
+                usage: normalized,
+              }),
+            )
+          }
         }
+      }
+    }
+    if (state.clientCompact) {
+      const res = applyClientCompactToResponse(body, state.clientCompact)
+      if (res.modified) {
+        return res.body
       }
     }
   } catch {

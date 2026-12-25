@@ -1,5 +1,6 @@
 {
   "enabled": false,
+  "mode": "fold",
   "log": true,
   "protocols": [
     "responses",
@@ -18,6 +19,13 @@
     "keepRecentSteps": 12,
     "maxArchiveChunks": 6,
     "maxArchiveBytes": 196608
+  },
+  "clientCompact": {
+    "targetTokens": 990000,
+    "triggerInputTokens": 0,
+    "retryEverySteps": 4,
+    "rewriteTurnLimitError": true,
+    "modelTargetTokens": {}
   },
   "archive": {
     "media": "omit-inline",
@@ -55,6 +63,25 @@
       "archive": {
         "media": "keep",
         "promptPreset": "en-default"
+      }
+    },
+    "free": {
+      "enabled": true,
+      "mode": "client-compact",
+      "watermarks": {
+        "stepCountMode": "model-turns",
+        "maxTurns": 100,
+        "triggerTurns": 80,
+        "chunkTurns": 60,
+        "maxSteps": 100,
+        "triggerSteps": 76,
+        "chunkSteps": 60
+      },
+      "clientCompact": {
+        "targetTokens": 990000,
+        "triggerInputTokens": 180000,
+        "retryEverySteps": 4,
+        "rewriteTurnLimitError": true
       }
     }
   }

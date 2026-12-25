@@ -104,6 +104,7 @@
 
   var DEFAULTS = {
     enabled: false,
+    mode: "fold",
     log: false,
     protocols: ["responses", "anthropic", "chat"],
     agents: [],
@@ -116,6 +117,13 @@
         maxArchiveBytes: 196608,
       }
     ),
+    clientCompact: {
+      targetTokens: 990000,
+      triggerInputTokens: 0,
+      retryEverySteps: 4,
+      rewriteTurnLimitError: true,
+      modelTargetTokens: {},
+    },
     archive: {
       media: "omit-inline",
       promptPreset: "zh-default",
@@ -268,16 +276,74 @@
     return false
   }
 
+  function mergeClientCompactSection(baseCc, overrideCc) {
+    var baseObj = isObj(baseCc) ? baseCc : {}
+    var overrideObj = isObj(overrideCc) ? overrideCc : null
+    var mergedModels = Object.assign(
+      {},
+      isObj(DEFAULTS.clientCompact.modelTargetTokens) ? DEFAULTS.clientCompact.modelTargetTokens : {},
+      isObj(baseObj.modelTargetTokens) ? baseObj.modelTargetTokens : {},
+      isObj(overrideObj && overrideObj.modelTargetTokens) ? overrideObj.modelTargetTokens : {}
+    )
+    return {
+      targetTokens:
+        overrideObj && overrideObj.targetTokens !== undefined
+          ? overrideObj.targetTokens
+          : baseObj.targetTokens !== undefined
+            ? baseObj.targetTokens
+            : DEFAULTS.clientCompact.targetTokens,
+      triggerInputTokens:
+        overrideObj && overrideObj.triggerInputTokens !== undefined
+          ? overrideObj.triggerInputTokens
+          : baseObj.triggerInputTokens !== undefined
+            ? baseObj.triggerInputTokens
+            : DEFAULTS.clientCompact.triggerInputTokens,
+      retryEverySteps:
+        overrideObj && overrideObj.retryEverySteps !== undefined
+          ? overrideObj.retryEverySteps
+          : baseObj.retryEverySteps !== undefined
+            ? baseObj.retryEverySteps
+            : DEFAULTS.clientCompact.retryEverySteps,
+      rewriteTurnLimitError:
+        overrideObj && typeof overrideObj.rewriteTurnLimitError === "boolean"
+          ? overrideObj.rewriteTurnLimitError
+          : typeof baseObj.rewriteTurnLimitError === "boolean"
+            ? baseObj.rewriteTurnLimitError
+            : DEFAULTS.clientCompact.rewriteTurnLimitError,
+      modelTargetTokens: mergedModels,
+    }
+  }
+
+  function diffClientCompactSection(baseCc, nextCc) {
+    var diff = {}
+    var baseObj = isObj(baseCc) ? baseCc : DEFAULTS.clientCompact
+    var nextObj = isObj(nextCc) ? nextCc : DEFAULTS.clientCompact
+    if (nextObj.targetTokens !== baseObj.targetTokens) diff.targetTokens = nextObj.targetTokens
+    if (nextObj.triggerInputTokens !== baseObj.triggerInputTokens) diff.triggerInputTokens = nextObj.triggerInputTokens
+    if (nextObj.retryEverySteps !== baseObj.retryEverySteps) diff.retryEverySteps = nextObj.retryEverySteps
+    if (Boolean(nextObj.rewriteTurnLimitError) !== Boolean(baseObj.rewriteTurnLimitError)) {
+      diff.rewriteTurnLimitError = Boolean(nextObj.rewriteTurnLimitError)
+    }
+    var baseModels = isObj(baseObj.modelTargetTokens) ? baseObj.modelTargetTokens : {}
+    var nextModels = isObj(nextObj.modelTargetTokens) ? nextObj.modelTargetTokens : {}
+    if (configSignature(baseModels) !== configSignature(nextModels)) {
+      diff.modelTargetTokens = clone(nextModels)
+    }
+    return Object.keys(diff).length > 0 ? diff : null
+  }
+
   function mergePolicy(base, override) {
     var root = isObj(base) ? base : {}
     var ov = isObj(override) ? override : null
     return {
       enabled: ov && typeof ov.enabled === "boolean" ? ov.enabled : (typeof root.enabled === "boolean" ? root.enabled : DEFAULTS.enabled),
+      mode: ov && typeof ov.mode === "string" ? ov.mode : (typeof root.mode === "string" ? root.mode : DEFAULTS.mode),
       log: ov && typeof ov.log === "boolean" ? ov.log : (typeof root.log === "boolean" ? root.log : DEFAULTS.log),
       protocols: Array.isArray(ov && ov.protocols) ? ov.protocols.slice() : (Array.isArray(root.protocols) ? root.protocols.slice() : DEFAULTS.protocols.slice()),
       agents: Array.isArray(ov && ov.agents) ? ov.agents.slice() : (Array.isArray(root.agents) ? root.agents.slice() : []),
       models: Array.isArray(ov && ov.models) ? ov.models.slice() : (Array.isArray(root.models) ? root.models.slice() : []),
       watermarks: Object.assign({}, DEFAULTS.watermarks, isObj(root.watermarks) ? root.watermarks : {}, isObj(ov && ov.watermarks) ? ov.watermarks : {}),
+      clientCompact: mergeClientCompactSection(root.clientCompact, ov && ov.clientCompact),
       archive: mergeArchiveSection(root.archive, ov && ov.archive),
       compaction: Object.assign({}, DEFAULTS.compaction, isObj(root.compaction) ? root.compaction : {}, isObj(ov && ov.compaction) ? ov.compaction : {}),
       sessionKey: Object.assign({}, DEFAULTS.sessionKey, isObj(root.sessionKey) ? root.sessionKey : {}, isObj(ov && ov.sessionKey) ? ov.sessionKey : {}),
@@ -313,6 +379,8 @@
   function buildSparseProviderOverride(baseDoc, nextPolicy) {
     var base = mergePolicy(baseDoc, null)
     var override = { enabled: Boolean(nextPolicy.enabled) }
+    var nextMode = nextPolicy.mode || DEFAULTS.mode
+    if (nextMode !== (base.mode || DEFAULTS.mode)) override.mode = nextMode
     if (Boolean(nextPolicy.log) !== Boolean(base.log)) override.log = Boolean(nextPolicy.log)
     if (!sameStringArray(base.protocols, nextPolicy.protocols)) override.protocols = nextPolicy.protocols.slice()
     if (!sameStringArray(base.agents, nextPolicy.agents)) override.agents = nextPolicy.agents.slice()
@@ -324,6 +392,8 @@
       var changed = diffSection(base[name], nextPolicy[name])
       if (changed) override[name] = changed
     }
+    var changedCc = diffClientCompactSection(base.clientCompact, nextPolicy.clientCompact)
+    if (changedCc) override.clientCompact = changedCc
     var changedArchive = diffArchiveSection(base.archive, nextPolicy.archive)
     if (changedArchive) override.archive = changedArchive
     return override
@@ -332,11 +402,19 @@
   function preserveProviderExtensions(existing, replacement) {
     var shape = {
       enabled: true,
+      mode: true,
       log: true,
       protocols: true,
       agents: true,
       models: true,
       watermarks: Object.keys(DEFAULTS.watermarks).reduce(function (fields, key) { fields[key] = true; return fields }, {}),
+      clientCompact: {
+        targetTokens: true,
+        triggerInputTokens: true,
+        retryEverySteps: true,
+        rewriteTurnLimitError: true,
+        modelTargetTokens: true,
+      },
       archive: {
         media: true,
         promptPreset: true,
@@ -434,11 +512,18 @@
     }
   }
 
-  function isAdvancedWatermarksCustomized(wm) {
+  function isAdvancedWatermarksCustomized(wm, mode) {
     if (!isObj(wm)) return false
     if (!Number.isSafeInteger(wm.maxTurns) || wm.maxTurns < 2) return false
     if (!Number.isSafeInteger(wm.maxSteps) || wm.maxSteps < 2) return false
     var rec = deriveWatermarksFromLimits(wm.maxTurns, wm.maxSteps)
+    if (mode === "client-compact") {
+      return (
+        wm.triggerTurns !== rec.triggerTurns ||
+        wm.triggerSteps !== rec.triggerSteps ||
+        (wm.stepCountMode || "model-turns") !== DEFAULTS.watermarks.stepCountMode
+      )
+    }
     return (
       wm.triggerTurns !== rec.triggerTurns ||
       wm.chunkTurns !== rec.chunkTurns ||
@@ -452,13 +537,34 @@
     )
   }
 
-  function matchPresetKey(wm) {
+  function isClientCompactAdvancedCustomized(cc) {
+    if (!isObj(cc)) return false
+    var modelTargets = isObj(cc.modelTargetTokens) ? cc.modelTargetTokens : {}
+    return (
+      cc.targetTokens !== DEFAULTS.clientCompact.targetTokens ||
+      cc.retryEverySteps !== DEFAULTS.clientCompact.retryEverySteps ||
+      (cc.rewriteTurnLimitError !== false) !== DEFAULTS.clientCompact.rewriteTurnLimitError ||
+      Object.keys(modelTargets).length > 0
+    )
+  }
+
+  function matchPresetKey(wm, mode) {
     if (!isObj(wm)) return null
+    var isCc = mode === "client-compact"
     var keys = Object.keys(PRESETS)
     for (var idx = 0; idx < keys.length; idx++) {
       var name = keys[idx]
       var preset = PRESETS[name]
-      if (
+      if (isCc) {
+        if (
+          wm.maxTurns === preset.maxTurns &&
+          wm.triggerTurns === preset.triggerTurns &&
+          wm.maxSteps === preset.maxSteps &&
+          wm.triggerSteps === preset.triggerSteps
+        ) {
+          return name
+        }
+      } else if (
         wm.maxTurns === preset.maxTurns &&
         wm.triggerTurns === preset.triggerTurns &&
         wm.chunkTurns === preset.chunkTurns &&
@@ -474,87 +580,168 @@
     return null
   }
 
-  function getPolicyValidation(policy) {
-    function invalid(message, field) { return { message: message, field: field } }
+  function getPolicyValidations(policy) {
+    var errors = []
+    function push(message, field) { errors.push({ message: message, field: field }) }
+    if (policy.mode !== undefined && policy.mode !== "fold" && policy.mode !== "client-compact") {
+      push("请选择有效的处理模式（历史折叠或客户端原生压缩）", "modeFold")
+    }
+    var isClientCompact = policy.mode === "client-compact"
+    var cc = policy.clientCompact
+    if (isClientCompact && cc !== undefined) {
+      if (!isObj(cc)) {
+        push("客户端压缩配置必须为对象", "ccTargetTokens")
+      } else {
+        if (!Number.isSafeInteger(cc.targetTokens) || cc.targetTokens < 1000 || cc.targetTokens > 10000000) {
+          push("诱发压缩的目标用量：请输入 1000 到 10000000 之间的整数", "ccTargetTokens")
+        }
+        if (
+          cc.triggerInputTokens !== undefined &&
+          (!Number.isSafeInteger(cc.triggerInputTokens) ||
+            (cc.triggerInputTokens !== 0 && (cc.triggerInputTokens < 1000 || cc.triggerInputTokens > 10000000)))
+        ) {
+          push("触发上下文阈值：请输入 1000 到 10000000 之间的整数（或取消勾选以关闭）", "ccTriggerInputTokens")
+        } else if (
+          Number.isSafeInteger(cc.triggerInputTokens) &&
+          cc.triggerInputTokens >= 1000 &&
+          Number.isSafeInteger(cc.targetTokens) &&
+          cc.targetTokens >= 1000 &&
+          cc.triggerInputTokens >= cc.targetTokens
+        ) {
+          push("触发上下文阈值必须小于诱发压缩的目标用量（当前目标为 " + cc.targetTokens.toLocaleString("en-US") + " tokens）", "ccTriggerInputTokens")
+        }
+        if (!Number.isSafeInteger(cc.retryEverySteps) || cc.retryEverySteps < 1 || cc.retryEverySteps > 100) {
+          push("未压缩时补触发间隔：请输入 1 到 100 之间的整数", "ccRetryEverySteps")
+        }
+        if (cc.modelTargetTokens !== undefined) {
+          if (!isObj(cc.modelTargetTokens)) {
+            push("按模型覆盖目标用量必须为对象", "ccTargetTokens")
+          } else {
+            var ccModelKeys = Object.keys(cc.modelTargetTokens)
+            for (var ccIdx = 0; ccIdx < ccModelKeys.length; ccIdx++) {
+              var ccKey = ccModelKeys[ccIdx]
+              var ccVal = cc.modelTargetTokens[ccKey]
+              if (!ccKey || !ccKey.trim() || !Number.isSafeInteger(ccVal) || ccVal < 1000 || ccVal > 10000000) {
+                push("按模型覆盖目标用量（" + ccKey + "）必须为 1,000 到 10,000,000 之间的整数（可在触发与压缩微调中一键清空）", "ccTargetTokens")
+                break
+              }
+            }
+          }
+        }
+      }
+    }
     var wm = policy.watermarks
     if (wm.stepCountMode !== "model-turns" && wm.stepCountMode !== "tool-calls") {
-      return invalid("步数算法必须为模型输出段数或工具调用次数", "wmStepCountMode")
+      push("步数算法必须为模型输出段数或工具调用次数", "wmStepCountMode")
     }
-    var intFields = [
-      ["maxTurns", 2],
-      ["triggerTurns", 2],
-      ["chunkTurns", 1],
-      ["keepRecentTurns", 1],
-      ["maxSteps", 2],
-      ["triggerSteps", 2],
-      ["chunkSteps", 1],
-      ["keepRecentSteps", 0],
-      ["maxArchiveChunks", 1],
-      ["maxArchiveBytes", 0],
-    ]
+    var intFields = isClientCompact
+      ? [
+          ["maxTurns", 2],
+          ["triggerTurns", 2],
+          ["maxSteps", 2],
+          ["triggerSteps", 2],
+        ]
+      : [
+          ["maxTurns", 2],
+          ["triggerTurns", 2],
+          ["chunkTurns", 1],
+          ["keepRecentTurns", 1],
+          ["maxSteps", 2],
+          ["triggerSteps", 2],
+          ["chunkSteps", 1],
+          ["keepRecentSteps", 0],
+          ["maxArchiveChunks", 1],
+          ["maxArchiveBytes", 0],
+        ]
+    var wmInvalid = false
     for (var idx = 0; idx < intFields.length; idx++) {
       var key = intFields[idx][0]
       var minVal = intFields[idx][1]
       if (key === "maxTurns" && (!Number.isSafeInteger(wm[key]) || wm[key] < 2 || wm[key] > 1000)) {
-        return invalid("渠道轮次上限：请输入 2 到 1000 之间的整数", "wmMaxTurns")
+        push("渠道轮次上限：请输入 2 到 1000 之间的整数", "wmMaxTurns")
+        wmInvalid = true
+        continue
       }
       if (key === "maxSteps" && (!Number.isSafeInteger(wm[key]) || wm[key] < 2 || wm[key] > 10000)) {
-        return invalid("渠道步数上限：请输入 2 到 10000 之间的整数", "wmMaxSteps")
+        push("渠道步数上限：请输入 2 到 10000 之间的整数", "wmMaxSteps")
+        wmInvalid = true
+        continue
+      }
+      if (key === "maxArchiveChunks" && (!Number.isSafeInteger(wm[key]) || wm[key] < 1 || wm[key] > 32)) {
+        push("历史档案最多保留数量：请输入 1 到 32 之间的整数", "wmMaxArchiveChunks")
+        wmInvalid = true
+        continue
+      }
+      if (key === "maxArchiveBytes" && (!Number.isSafeInteger(wm[key]) || wm[key] < 0 || wm[key] > 4096 * 1024)) {
+        push("单个档案体积上限：请输入 0 到 4,096 KB 之间的整数", "wmMaxArchiveKB")
+        wmInvalid = true
+        continue
       }
       if (!Number.isSafeInteger(wm[key]) || wm[key] < minVal) {
-        return invalid(WM_FIELD_LABELS[key] + "：请输入不小于 " + minVal + " 的整数", key === "maxArchiveBytes" ? "wmMaxArchiveKB" : "wm" + key[0].toUpperCase() + key.slice(1))
+        push(WM_FIELD_LABELS[key] + "：请输入不小于 " + minVal + " 的整数", key === "maxArchiveBytes" ? "wmMaxArchiveKB" : "wm" + key[0].toUpperCase() + key.slice(1))
+        wmInvalid = true
       }
     }
-    if (wm.triggerTurns > wm.maxTurns) return invalid("开始打包轮数不能大于渠道轮次上限", "wmTriggerTurns")
-    if (wm.keepRecentTurns >= wm.triggerTurns) return invalid("保留轮数必须小于开始打包轮数", "wmKeepRecentTurns")
-    if (wm.chunkTurns > wm.triggerTurns - wm.keepRecentTurns) {
-      return invalid("每次打包轮数不能超过「开始打包轮数 - 保留轮数」(" + (wm.triggerTurns - wm.keepRecentTurns) + ")", "wmChunkTurns")
-    }
-    if (wm.triggerSteps > wm.maxSteps) return invalid("开始打包步数不能大于渠道步数上限", "wmTriggerSteps")
-    if (wm.keepRecentSteps >= wm.triggerSteps) return invalid("保留步数必须小于开始打包步数", "wmKeepRecentSteps")
-    if (wm.chunkSteps > wm.triggerSteps - wm.keepRecentSteps) {
-      return invalid("每次打包步数不能超过「开始打包步数 - 保留步数」(" + (wm.triggerSteps - wm.keepRecentSteps) + ")", "wmChunkSteps")
-    }
-    var archiveMedia = policy.archive && policy.archive.media
-    if (archiveMedia !== "omit-inline" && archiveMedia !== "omit" && archiveMedia !== "keep") {
-      return invalid("请选择有效的历史图片与文件处理策略", "archiveMediaDefault")
-    }
-    var promptPreset = policy.archive && policy.archive.promptPreset
-    if (promptPreset !== undefined && !Object.prototype.hasOwnProperty.call(ARCHIVE_PROMPT_PRESETS, promptPreset)) {
-      return invalid("请选择有效的折叠提示词预设", "archiveWholeTurnNote")
-    }
-    var archivePrompts = policy.archive && policy.archive.prompts
-    if (archivePrompts !== undefined) {
-      if (!isObj(archivePrompts)) {
-        return invalid("折叠提示词配置必须为对象", "archiveWholeTurnNote")
-      }
-      for (var promptIdx = 0; promptIdx < ARCHIVE_PROMPT_FIELDS.length; promptIdx++) {
-        var promptField = ARCHIVE_PROMPT_FIELDS[promptIdx]
-        var promptVal = archivePrompts[promptField]
-        if (promptVal === undefined) continue
-        var fieldId = ARCHIVE_PROMPT_FIELD_IDS[promptField]
-        var fieldLabel = ARCHIVE_PROMPT_FIELD_LABELS[promptField]
-        if (typeof promptVal !== "string") {
-          return invalid(fieldLabel + "必须为文本", fieldId)
+    if (!wmInvalid) {
+      if (wm.triggerTurns > wm.maxTurns) push("开始触发轮数不能大于渠道轮次上限", "wmTriggerTurns")
+      if (wm.triggerSteps > wm.maxSteps) push("开始触发步数不能大于渠道步数上限", "wmTriggerSteps")
+      if (!isClientCompact) {
+        if (wm.keepRecentTurns >= wm.triggerTurns) push("保留轮数必须小于开始触发轮数", "wmKeepRecentTurns")
+        if (wm.chunkTurns > wm.triggerTurns - wm.keepRecentTurns) {
+          push("每次打包轮数不能超过「开始触发轮数 - 保留轮数」(" + (wm.triggerTurns - wm.keepRecentTurns) + ")", "wmChunkTurns")
         }
-        if (promptVal.length > ARCHIVE_PROMPT_MAX_LENGTH) {
-          return invalid(fieldLabel + "长度不能超过 " + ARCHIVE_PROMPT_MAX_LENGTH + " 字符", fieldId)
-        }
-        if (FORBIDDEN_ARCHIVE_TAG_RE.test(promptVal)) {
-          return invalid(fieldLabel + "不能包含外层归档标签", fieldId)
+        if (wm.keepRecentSteps >= wm.triggerSteps) push("保留步数必须小于开始触发步数", "wmKeepRecentSteps")
+        if (wm.chunkSteps > wm.triggerSteps - wm.keepRecentSteps) {
+          push("每次打包步数不能超过「开始触发步数 - 保留步数」(" + (wm.triggerSteps - wm.keepRecentSteps) + ")", "wmChunkSteps")
         }
       }
     }
-    if (!Number.isSafeInteger(policy.sessionKey.maxKeyLength) || policy.sessionKey.maxKeyLength < 32 || policy.sessionKey.maxKeyLength > 256) {
-      return invalid("会话标识最大长度必须在 32 到 256 之间", "skMaxKeyLength")
-    }
-    if (!Number.isSafeInteger(policy.sessionKey.hashLength) || policy.sessionKey.hashLength < 4 || policy.sessionKey.hashLength > 32) {
-      return invalid("起点指纹长度必须在 4 到 32 之间", "skHashLength")
+    if (!isClientCompact) {
+      var archiveMedia = policy.archive && policy.archive.media
+      if (archiveMedia !== "omit-inline" && archiveMedia !== "omit" && archiveMedia !== "keep") {
+        push("请选择有效的历史图片与文件处理策略", "archiveMediaDefault")
+      }
+      var promptPreset = policy.archive && policy.archive.promptPreset
+      if (promptPreset !== undefined && !Object.prototype.hasOwnProperty.call(ARCHIVE_PROMPT_PRESETS, promptPreset)) {
+        push("请选择有效的折叠提示词预设", "archiveWholeTurnNote")
+      }
+      var archivePrompts = policy.archive && policy.archive.prompts
+      if (archivePrompts !== undefined) {
+        if (!isObj(archivePrompts)) {
+          push("折叠提示词配置必须为对象", "archiveWholeTurnNote")
+        } else {
+          for (var promptIdx = 0; promptIdx < ARCHIVE_PROMPT_FIELDS.length; promptIdx++) {
+            var promptField = ARCHIVE_PROMPT_FIELDS[promptIdx]
+            var promptVal = archivePrompts[promptField]
+            if (promptVal === undefined) continue
+            var fieldId = ARCHIVE_PROMPT_FIELD_IDS[promptField]
+            var fieldLabel = ARCHIVE_PROMPT_FIELD_LABELS[promptField]
+            if (typeof promptVal !== "string") {
+              push(fieldLabel + "必须为文本", fieldId)
+            } else if (promptVal.length > ARCHIVE_PROMPT_MAX_LENGTH) {
+              push(fieldLabel + "长度不能超过 " + ARCHIVE_PROMPT_MAX_LENGTH + " 字符", fieldId)
+            } else if (FORBIDDEN_ARCHIVE_TAG_RE.test(promptVal)) {
+              push(fieldLabel + "不能包含外层归档标签", fieldId)
+            }
+          }
+        }
+      }
+      if (!Number.isSafeInteger(policy.sessionKey.maxKeyLength) || policy.sessionKey.maxKeyLength < 32 || policy.sessionKey.maxKeyLength > 256) {
+        push("会话标识最大长度必须在 32 到 256 之间", "skMaxKeyLength")
+      }
+      if (!Number.isSafeInteger(policy.sessionKey.hashLength) || policy.sessionKey.hashLength < 4 || policy.sessionKey.hashLength > 32) {
+        push("起点指纹长度必须在 4 到 32 之间", "skHashLength")
+      }
     }
     if (!Array.isArray(policy.protocols) || policy.protocols.length === 0) {
-      return invalid("请至少勾选一种适用协议", "protoResponses")
+      push("请至少勾选一种适用协议", "protoResponses")
     }
-    return null
+    return errors
+  }
+
+  function getPolicyValidation(policy) {
+    var errors = getPolicyValidations(policy)
+    return errors.length ? errors[0] : null
   }
 
   function validateMergedPolicy(policy) {
@@ -910,7 +1097,7 @@
     savedDoc: clone(DEFAULTS),
     changedScopes: [],
     automaticWatermarks: { turns: true, steps: true },
-    undo: null,
+    undoStack: [],
     scopeAction: null,
     recovery: null,
     recoveryOptions: [],
@@ -921,6 +1108,7 @@
     draftStoragePending: false,
     scope: GLOBAL_SCOPE,
     providers: [],
+    providersLoadFailed: false,
     copyTargets: [],
     copyDialogTargets: [],
     copySource: null,
@@ -942,12 +1130,30 @@
   var draftStorage = globalThis.createRolloverDraftStorage(draftStorageKey)
   var draftWriteQueue = Promise.resolve()
   var draftWriteRevision = 0
+  var draftPersistTimer = null
   var lastDraftSignature = null
   var unloadGuardActive = false
 
   function guardUnsavedDraft(event) {
     event.preventDefault()
     event.returnValue = ""
+  }
+
+  function schedulePersistDraft(immediate) {
+    if (!state.configLoaded || state.recovery) return
+    if (immediate || !state.dirty) {
+      if (draftPersistTimer !== null) {
+        clearTimeout(draftPersistTimer)
+        draftPersistTimer = null
+      }
+      persistDraft()
+      return
+    }
+    if (draftPersistTimer !== null) clearTimeout(draftPersistTimer)
+    draftPersistTimer = setTimeout(function () {
+      draftPersistTimer = null
+      persistDraft()
+    }, 500)
   }
 
   function persistDraft() {
@@ -977,9 +1183,10 @@
         failed = true
       }
       if (revision === draftWriteRevision) {
+        var prevFailed = state.draftStorageFailed
         state.draftStorageFailed = failed
         state.draftStoragePending = false
-        updateDerivedUi()
+        if (failed || prevFailed) updateDerivedUi()
       }
     })
   }
@@ -1064,27 +1271,76 @@
     if (type === "remove" && (state.scope === GLOBAL_SCOPE || !Object.prototype.hasOwnProperty.call(state.doc.providers, state.scope))) return
     state.scopeAction = { type: type, scope: state.scope }
     var isGlobal = state.scope === GLOBAL_SCOPE
-    $("scopeActionHeading").textContent = type === "remove" ? "移除渠道独立设置？" : "恢复安全默认设置？"
-    $("scopeActionDescription").textContent = type === "remove"
-      ? scopeLabel(state.scope) + " 将继承全局设置（当前" + (state.doc.enabled ? "开启" : "关闭") + "）。只改草稿，可撤销；保存后才生效。"
-      : (isGlobal ? "全局设置将恢复出厂值并关闭折叠，已有渠道覆盖不变。" : scopeLabel(state.scope) + " 将关闭折叠，其余已知设置恢复继承全局；扩展字段保留。")
+    if (type === "clearModelTargets") {
+      $("scopeActionHeading").textContent = "清空按模型目标用量覆盖？"
+      $("scopeActionDescription").textContent = "将移除当前范围（" + scopeLabel(state.scope) + "）的按模型前缀覆盖表，统一使用上方诱发压缩目标用量。仅更新草稿，可撤销；保存后才生效。"
+      $("scopeActionConfirm").textContent = "清空覆盖"
+    } else if (type === "remove") {
+      $("scopeActionHeading").textContent = "移除渠道独立设置？"
+      $("scopeActionDescription").textContent = scopeLabel(state.scope) + " 将继承全局设置（当前" + (state.doc.enabled ? "开启" : "关闭") + "）。只改草稿，可撤销；保存后才生效。"
+      $("scopeActionConfirm").textContent = "移除覆盖"
+    } else {
+      $("scopeActionHeading").textContent = "恢复安全默认设置？"
+      $("scopeActionDescription").textContent = (isGlobal ? "全局设置将恢复出厂默认并关闭策略，已有渠道覆盖不变。" : scopeLabel(state.scope) + " 将关闭防超限策略，其余已知设置恢复继承全局；扩展字段保留。")
         + "当前范围的自定义草稿会被替换，可撤销；保存后才生效。"
-    $("scopeActionConfirm").textContent = type === "remove" ? "移除覆盖" : "恢复并关闭"
+      $("scopeActionConfirm").textContent = "恢复并关闭"
+    }
     $("scopeActionDialog").returnValue = ""
     $("scopeActionDialog").showModal()
   }
 
+  var MAX_UNDO_STEPS = 5
+
+  function isOfflinePreview() {
+    return !(globalThis.magpie && globalThis.magpie.options)
+  }
+
+  function renderUndoButton() {
+    var btn = $("undoScopeButton")
+    if (!btn) return
+    var top = state.undoStack.length ? state.undoStack[state.undoStack.length - 1] : null
+    btn.hidden = !top
+    if (top) {
+      btn.textContent = state.undoStack.length > 1 ? top.label + " (" + state.undoStack.length + ")" : top.label
+    }
+  }
+
+  function pushUndo(label, prevDoc, prevScope, manual) {
+    if (!prevDoc) return
+    if (configSignature(prevDoc) === configSignature(state.doc) && prevScope === state.scope) return
+    state.undoStack.push({ doc: prevDoc, scope: prevScope, label: label, manual: Boolean(manual) })
+    if (state.undoStack.length > MAX_UNDO_STEPS) state.undoStack.shift()
+    renderUndoButton()
+  }
+
+  function clearUndo() {
+    state.undoStack = []
+    renderUndoButton()
+  }
+
   function applyScopeAction(action) {
     if (!action || action.scope !== state.scope || state.saving || state.loading) return
-    state.undo = { doc: clone(state.doc), scope: state.scope }
+    var prevDoc = clone(state.doc)
+    var prevScope = state.scope
+    if (action.type === "clearModelTargets") {
+      if (state.scope === GLOBAL_SCOPE) {
+        if (isObj(state.doc.clientCompact)) state.doc.clientCompact.modelTargetTokens = {}
+      } else if (isObj(state.doc.providers[state.scope]) && isObj(state.doc.providers[state.scope].clientCompact)) {
+        state.doc.providers[state.scope].clientCompact.modelTargetTokens = {}
+      }
+      pushUndo("撤销清空模型覆盖", prevDoc, prevScope)
+      state.notice = { text: "已清空当前范围的按模型目标用量覆盖（可撤销）；保存后生效。", tone: "success", footer: "仅更新草稿，保存后才生效" }
+      renderAll()
+      return
+    }
     if (action.type === "reset") {
       state.doc = resetScopeDraft(state.doc, state.scope)
-      $("undoScopeButton").textContent = "撤销重置"
+      pushUndo("撤销重置", prevDoc, prevScope)
     } else {
       delete state.doc.providers[state.scope]
-      $("undoScopeButton").textContent = "撤销移除覆盖"
+      pushUndo("撤销移除覆盖", prevDoc, prevScope)
     }
-    state.notice = { text: action.type === "reset" ? "已恢复安全默认并关闭折叠，可撤销；保存后生效。" : "已移除独立覆盖的草稿，当前继承全局；可撤销，保存后生效。", tone: "success", footer: "仅更新草稿，保存后才生效" }
+    state.notice = { text: action.type === "reset" ? "已恢复安全默认并关闭策略，可撤销；保存后生效。" : "已移除独立覆盖的草稿，当前继承全局；可撤销，保存后生效。", tone: "success", footer: "仅更新草稿，保存后才生效" }
     renderAll()
     $("providerSelect").focus()
   }
@@ -1283,8 +1539,26 @@
     else banner.removeAttribute("data-tone")
   }
 
-  function setFooterStatus(text) {
-    $("footerStatus").textContent = text
+  function setFooterStatus(text, tone) {
+    var el = $("footerStatus")
+    if (el.textContent !== text) el.textContent = text
+    if (tone) el.dataset.tone = tone
+    else el.removeAttribute("data-tone")
+  }
+
+  function announceStatus(text) {
+    var el = $("modeAnnouncer")
+    if (!el || !text) return
+    el.textContent = ""
+    el.textContent = text
+  }
+
+  function formatTokenCount(n) {
+    return Number.isSafeInteger(n) ? n.toLocaleString("en-US") : String(n)
+  }
+
+  function isScopeAlreadySafeReset(doc, scope) {
+    return configSignature(resetScopeDraft(doc, scope)) === configSignature(doc)
   }
 
   function normalizeDocument(raw) {
@@ -1322,41 +1596,92 @@
       else link.removeAttribute("aria-current")
     })
     document.querySelectorAll('[data-settings-only]').forEach(function (element) { element.hidden = !isSettings })
+    var knownCount = state.providers.length + Object.keys(state.doc.providers).filter(function (id) {
+      return !state.providers.some(function (item) { return item.id === id })
+    }).length
+    if ($("offlinePreviewBanner")) {
+      $("offlinePreviewBanner").hidden = !isSettings || !isOfflinePreview()
+    }
+    if ($("providerSearchField")) {
+      $("providerSearchField").hidden = !isSettings || (knownCount <= 5 && !$("providerSearch").value.trim())
+    }
+    if ($("scopeQuickGuide")) {
+      $("scopeQuickGuide").hidden = !isSettings || state.scope !== GLOBAL_SCOPE || Boolean(state.doc.enabled) || !$("scopeQuickChips").childElementCount
+    }
+    if ($("providerLoadError")) {
+      $("providerLoadError").hidden = !isSettings || !state.providersLoadFailed
+    }
     $("providerCopyPanel").hidden = !isSettings || state.scope === GLOBAL_SCOPE
+    if ($("jumpToProviderCopyBtn")) {
+      $("jumpToProviderCopyBtn").hidden = !isSettings || state.scope === GLOBAL_SCOPE
+    }
     $("settingsDirtyMark").hidden = !state.dirty
-    $("saveTopButton").hidden = !isSettings
     $("reloadButton").hidden = !isSettings
-    $("pageFooter").hidden = !isSettings && !state.dirty && !state.validationError && !state.undo
-    $("resetScopeButton").hidden = !isSettings
+    $("pageFooter").hidden = !isSettings && !state.dirty && !state.validationError && !state.undoStack.length
+    $("resetScopeButton").hidden = !isSettings || isScopeAlreadySafeReset(state.doc, state.scope)
+    $("resetScopeButton").textContent = state.scope === GLOBAL_SCOPE ? "重置全局并关闭" : "重置本渠道并关闭"
     $("discardEditsButton").hidden = !state.dirty
-    $("undoScopeButton").hidden = !state.undo
+    $("discardEditsButton").textContent = state.changedScopes.length > 1
+      ? "放弃全部 " + state.changedScopes.length + " 项草稿"
+      : "放弃未保存草稿"
+    renderUndoButton()
     $("configuredProvidersPanel").hidden = !isSettings || !Object.keys(state.doc.providers).length
     $("draftChanges").hidden = !isSettings || !state.changedScopes.length
     $("editSettingsLink").hidden = isSettings
     $("removeProviderBtn").hidden = !isSettings || state.scope === GLOBAL_SCOPE || !Object.prototype.hasOwnProperty.call(state.doc.providers, state.scope)
     var hasOverride = Object.prototype.hasOwnProperty.call(state.doc.providers, state.scope)
     var unsaved = state.changedScopes.includes(state.scope) ? " · 待保存" : ""
+    var activePolicy = getActivePolicy()
+    var modeShortLabel = (activePolicy.mode || "fold") === "client-compact" ? "原生压缩" : "历史折叠"
+    var globalModeLabel = (state.doc.mode || "fold") === "client-compact" ? "原生压缩" : "历史折叠"
+    $("settingsPanel").dataset.scopeKind = state.scope === GLOBAL_SCOPE ? "global" : "provider"
     $("overrideBadge").textContent = state.scope === GLOBAL_SCOPE ? "全局默认" : hasOverride ? "独立覆盖" : "继承全局"
+    if ($("providerSelectLabel")) $("providerSelectLabel").textContent = isSettings ? "编辑范围" : "统计范围"
     $("scopeMeta").textContent = isSettings
-      ? state.scope === GLOBAL_SCOPE ? "全局默认 · " + (state.doc.enabled ? "折叠已开" : "折叠已关") + unsaved : (hasOverride ? "独立设置" : "继承全局") + " · " + (getActivePolicy().enabled ? "折叠已开" : "折叠已关") + unsaved
+      ? state.scope === GLOBAL_SCOPE
+        ? "全局默认 · " + globalModeLabel + (state.doc.enabled ? "已开" : "已关") + unsaved
+        : (hasOverride ? "独立设置" : "继承全局") + " · " + modeShortLabel + (activePolicy.enabled ? "已开" : "已关") + unsaved
       : state.scope === GLOBAL_SCOPE ? "统计所有渠道的最近请求" : "当前查看：" + state.scope
+    $("optEnabledTitle").textContent = state.scope === GLOBAL_SCOPE ? "启用全局默认防超限策略" : "启用本渠道防超限策略"
+    $("optEnabledDesc").textContent = state.scope === GLOBAL_SCOPE
+      ? "将对所有未单独配置的渠道生效；如仅个别渠道受限，请先在上方切换至该渠道后再开启。"
+      : (activePolicy.mode || "fold") === "client-compact"
+        ? "发往上游的请求 100% 原样不变；达轮数、步数或上下文阈值时引导客户端主动本地压缩。"
+        : "临近渠道上限时自动将早期对话打包成只读档案，最近对话保持原样。"
     $("providerHint").textContent = state.scope === GLOBAL_SCOPE
-      ? "全局设置影响所有继承渠道。建议保持关闭，仅配置受限渠道。"
+      ? (knownCount === 0
+          ? "选择渠道 → 开启策略 → 保存。全局设置影响所有继承渠道；当前未检测到独立渠道，可直接配置全局默认或在 Magpie 添加渠道后按渠道覆盖。"
+          : "选择渠道 → 开启策略 → 保存。全局设置影响所有继承渠道，建议保持关闭仅配置受限渠道。")
       : "仅编辑当前渠道的草稿；保存后生效，其他渠道沿用各自设置。"
   }
 
-  function navigateToView(hash) {
+  var VIEW_HEADING_IDS = {
+    dashboardPanel: "dashboardHeading",
+    performancePanel: "performanceHeading",
+    settingsPanel: "settingsHeading",
+    diagnosticsPanel: "diagnosticsHeading",
+  }
+
+  function navigateToView(hash, moveFocus) {
     history.pushState(null, "", hash)
     state.view = resolvePageView(hash)
     if (state.view !== "settingsPanel") state.revealValidation = false
+    else if (state.validationError) state.revealValidation = true
     renderPageView()
+    if (state.view === "settingsPanel") renderValidation()
     $("pageBody").scrollTop = 0
+    if (moveFocus) {
+      var heading = $(VIEW_HEADING_IDS[state.view])
+      if (heading) heading.focus({ preventScroll: true })
+    }
   }
 
   function navigatePage() {
     state.view = resolvePageView(location.hash)
     if (state.view !== "settingsPanel") state.revealValidation = false
+    else if (state.validationError) state.revealValidation = true
     renderPageView()
+    if (state.view === "settingsPanel") renderValidation()
     $("pageBody").scrollTop = 0
   }
 
@@ -1377,7 +1702,7 @@
       return id + ":" + (ov && ov.enabled ? "1" : "0")
     }).join(",")
     var knownSig = state.providers.map(function (item) { return item.id + ":" + item.name }).join(",")
-    return state.scope + "|" + $("providerSearch").value + "|" + (state.doc.enabled ? "1" : "0") + "|" + (state.saving || state.loading ? "1" : "0") + "|" + configuredSig + "|" + knownSig + "|" + getChangedScopes(state.doc, state.savedDoc).join(",")
+    return state.view + "|" + state.scope + "|" + $("providerSearch").value + "|" + (state.doc.enabled ? "1" : "0") + "|" + (state.saving || state.loading ? "1" : "0") + "|" + configuredSig + "|" + knownSig + "|" + getChangedScopes(state.doc, state.savedDoc).join(",")
   }
 
   function renderProviderSelect(force) {
@@ -1402,13 +1727,14 @@
     select.innerHTML = ""
     var globalOpt = document.createElement("option")
     globalOpt.value = GLOBAL_SCOPE
-    globalOpt.textContent = "全局默认（" + (state.doc.enabled ? "已开启" : "已关闭") + "）" + (changedScopes.includes(GLOBAL_SCOPE) ? " · 待保存" : "")
+    globalOpt.textContent = state.view === "settingsPanel"
+      ? ("全局默认（" + (state.doc.enabled ? "已开启" : "已关闭") + "）" + (changedScopes.includes(GLOBAL_SCOPE) ? " · 待保存" : ""))
+      : "全部渠道（聚合统计）"
     select.appendChild(globalOpt)
     var query = $("providerSearch").value.trim().toLocaleLowerCase()
     var groups = ["独立配置", "继承全局"].map(function (label) {
       var group = document.createElement("optgroup")
       group.label = label
-      select.appendChild(group)
       return group
     })
     var matches = 0
@@ -1426,6 +1752,7 @@
         if (!match && item.id !== state.scope) return
         var opt = document.createElement("option")
         opt.value = item.id
+        opt.dataset.matched = match ? "true" : "false"
         var hasOv = Object.prototype.hasOwnProperty.call(state.doc.providers, item.id)
         var ov = hasOv ? state.doc.providers[item.id] : null
         var enabled = mergePolicy(state.doc, ov).enabled
@@ -1435,10 +1762,56 @@
         groups[hasOv ? 0 : 1].appendChild(opt)
       })
 
+    groups.forEach(function (group) {
+      if (group.children.length > 0) select.appendChild(group)
+    })
+
     select.value = state.scope
-    $("providerSearchStatus").textContent = query ? (matches ? "匹配 " + matches + " 个渠道；保留当前选择和全局入口" : "无匹配渠道；可清除筛选，当前选择不变") : ""
+    $("providerSearchStatus").textContent = query ? (matches ? "匹配 " + matches + " 个渠道；按回车直接切换首项" : "无匹配渠道；可清除筛选，当前选择不变") : ""
+    if ($("providerSearchField")) {
+      $("providerSearchField").hidden = state.view !== "settingsPanel" || (known.size <= 5 && !query)
+    }
+    renderScopeQuickGuide(known)
     renderConfiguredChips(known)
     renderProviderCopyTargets(known)
+  }
+
+  function renderScopeQuickGuide(known) {
+    var wrap = $("scopeQuickChips")
+    var guide = $("scopeQuickGuide")
+    if (!wrap || !guide) return
+    wrap.textContent = ""
+    var sorted = Array.from(known.values()).sort(function (a, b) {
+      var aCfg = Object.prototype.hasOwnProperty.call(state.doc.providers, a.id) ? 0 : 1
+      var bCfg = Object.prototype.hasOwnProperty.call(state.doc.providers, b.id) ? 0 : 1
+      if (aCfg !== bCfg) return aCfg - bCfg
+      return a.id.localeCompare(b.id)
+    })
+    sorted.slice(0, 6).forEach(function (item) {
+      var ov = state.doc.providers[item.id]
+      var isOn = Boolean(mergePolicy(state.doc, ov).enabled)
+      var btn = document.createElement("button")
+      btn.type = "button"
+      btn.className = "chip"
+      btn.disabled = state.saving || state.loading
+      var dot = document.createElement("span")
+      dot.className = "chip-dot"
+      dot.setAttribute("aria-hidden", "true")
+      dot.dataset.on = isOn ? "true" : "false"
+      var label = document.createElement("span")
+      label.textContent = item.name && item.name !== item.id ? item.id + " · " + item.name : item.id
+      btn.appendChild(dot)
+      btn.appendChild(label)
+      btn.addEventListener("click", function () {
+        if (state.scope !== item.id) state.copyTargets = []
+        state.scope = item.id
+        state.notice = null
+        renderAll()
+        announceStatus("已切换至渠道 " + scopeLabel(item.id))
+      })
+      wrap.appendChild(btn)
+    })
+    guide.hidden = state.view !== "settingsPanel" || state.scope !== GLOBAL_SCOPE || Boolean(state.doc.enabled) || sorted.length === 0
   }
 
   function renderProviderCopyTargets(known) {
@@ -1509,19 +1882,27 @@
     ids.forEach(function (id) {
       var info = known.get(id)
       var ov = state.doc.providers[id]
+      var mergedOv = mergePolicy(state.doc, ov)
+      var isOn = Boolean(mergedOv.enabled)
       var btn = document.createElement("button")
       btn.type = "button"
       btn.disabled = state.saving || state.loading
       btn.className = "chip"
       btn.dataset.active = state.scope === id ? "true" : "false"
+      btn.setAttribute("aria-pressed", String(state.scope === id))
       var dot = document.createElement("span")
       dot.className = "chip-dot"
-      dot.dataset.on = mergePolicy(state.doc, ov).enabled ? "true" : "false"
+      dot.setAttribute("aria-hidden", "true")
+      dot.dataset.on = isOn ? "true" : "false"
       var text = document.createElement("span")
       text.textContent = info && info.name && info.name !== id ? id + " · " + info.name : id
       if (getChangedScopes(state.doc, state.savedDoc).includes(id)) text.textContent += " · 待保存"
+      var srStatus = document.createElement("span")
+      srStatus.className = "visually-hidden"
+      srStatus.textContent = isOn ? "（已启用）" : "（已关闭）"
       btn.appendChild(dot)
       btn.appendChild(text)
+      btn.appendChild(srStatus)
       btn.addEventListener("click", function () {
         if (state.scope !== id) state.copyTargets = []
         state.scope = id
@@ -1532,18 +1913,160 @@
     })
   }
 
-  function renderPresetAndAdvancedState(wm) {
-    var matched = matchPresetKey(wm)
+  function renderPresetAndAdvancedState(policy) {
+    var wm = policy.watermarks
+    var mode = (policy.mode || "fold") === "client-compact" ? "client-compact" : "fold"
+    var isCc = mode === "client-compact"
+    var matched = matchPresetKey(wm, mode)
     document.querySelectorAll(".preset-btn[data-preset]").forEach(function (btn) {
       btn.dataset.active = matched && btn.dataset.preset === matched ? "true" : "false"
       btn.setAttribute("aria-pressed", String(Boolean(matched && btn.dataset.preset === matched)))
     })
-    $("wmCustomBadge").textContent = isAdvancedWatermarksCustomized(wm) ? "已自定义" : "使用推荐值"
+    var customized = isAdvancedWatermarksCustomized(wm, mode) || (isCc && isClientCompactAdvancedCustomized(policy.clientCompact))
+    $("wmCustomBadge").textContent = customized ? "已自定义" : "使用推荐值"
+    $("wmCustomBadge").dataset.state = customized ? "custom" : "default"
+  }
+
+  function renderAdvancedSubBadges(policy) {
+    var isCc = (policy.mode || "fold") === "client-compact"
+    var skChanged = !isCc && Boolean(diffSection(DEFAULTS.sessionKey, policy.sessionKey))
+    var compChanged = !isCc && Boolean(diffSection(DEFAULTS.compaction, policy.compaction))
+    var compatChanged = isCc
+      ? ((policy.anthropic && policy.anthropic.turnCountMode || "logical") !== DEFAULTS.anthropic.turnCountMode)
+      : (Boolean(diffSection(DEFAULTS.responses, policy.responses)) || Boolean(diffSection(DEFAULTS.anthropic, policy.anthropic)))
+    var filtersChanged = (policy.agents || []).length > 0 || (policy.models || []).length > 0
+    if ($("subBadgeSessionKey")) $("subBadgeSessionKey").hidden = !skChanged
+    if ($("subBadgeCompaction")) $("subBadgeCompaction").hidden = !compChanged
+    if ($("subBadgeCompat")) $("subBadgeCompat").hidden = !compatChanged
+    if ($("subBadgeFilters")) $("subBadgeFilters").hidden = !filtersChanged
+    return skChanged || compChanged || compatChanged || filtersChanged
+  }
+
+  function isAdvancedOptionsCustomized(policy) {
+    var isCc = (policy.mode || "fold") === "client-compact"
+    if ((policy.agents || []).length > 0 || (policy.models || []).length > 0) return true
+    if ((policy.anthropic && policy.anthropic.turnCountMode || "logical") !== DEFAULTS.anthropic.turnCountMode) return true
+    if (isCc) return false
+    var sections = ["sessionKey", "compaction", "responses", "anthropic"]
+    for (var i = 0; i < sections.length; i++) {
+      var key = sections[i]
+      if (diffSection(DEFAULTS[key], policy[key])) return true
+    }
+    return false
+  }
+
+  function setFieldStatusBadges(containerId, isOverridden, isDirty) {
+    var host = $(containerId)
+    if (!host) return
+    host.textContent = ""
+    if (isOverridden) {
+      var ov = document.createElement("span")
+      ov.className = "field-status-badge"
+      ov.dataset.kind = "override"
+      ov.textContent = "已覆盖"
+      host.appendChild(ov)
+    }
+    if (isDirty) {
+      var dt = document.createElement("span")
+      dt.className = "field-status-badge"
+      dt.dataset.kind = "dirty"
+      dt.textContent = "已改"
+      host.appendChild(dt)
+    }
+  }
+
+  function renderScopeFieldBadges(policy) {
+    var isProvider = state.scope !== GLOBAL_SCOPE
+    var globalBase = mergePolicy(state.doc, null)
+    var savedPolicy = state.scope === GLOBAL_SCOPE
+      ? mergePolicy(state.savedDoc, null)
+      : mergePolicy(state.savedDoc, (state.savedDoc && state.savedDoc.providers && state.savedDoc.providers[state.scope]) || null)
+    var curCc = policy.clientCompact || DEFAULTS.clientCompact
+    var baseCc = globalBase.clientCompact || DEFAULTS.clientCompact
+    var savedCc = savedPolicy.clientCompact || DEFAULTS.clientCompact
+
+    setFieldStatusBadges("badgeEnabled", isProvider && Boolean(policy.enabled) !== Boolean(globalBase.enabled), Boolean(policy.enabled) !== Boolean(savedPolicy.enabled))
+    setFieldStatusBadges("badgeMode", isProvider && (policy.mode || "fold") !== (globalBase.mode || "fold"), (policy.mode || "fold") !== (savedPolicy.mode || "fold"))
+    setFieldStatusBadges("badgeMaxTurns", isProvider && policy.watermarks.maxTurns !== globalBase.watermarks.maxTurns, policy.watermarks.maxTurns !== savedPolicy.watermarks.maxTurns)
+    setFieldStatusBadges("badgeMaxSteps", isProvider && policy.watermarks.maxSteps !== globalBase.watermarks.maxSteps, policy.watermarks.maxSteps !== savedPolicy.watermarks.maxSteps)
+    setFieldStatusBadges("badgeTokenTrigger", isProvider && curCc.triggerInputTokens !== baseCc.triggerInputTokens, curCc.triggerInputTokens !== savedCc.triggerInputTokens)
+    setFieldStatusBadges(
+      "badgeProtocols",
+      isProvider && (Boolean(policy.log) !== Boolean(globalBase.log) || !sameStringArray(policy.protocols, globalBase.protocols)),
+      Boolean(policy.log) !== Boolean(savedPolicy.log) || !sameStringArray(policy.protocols, savedPolicy.protocols),
+    )
+  }
+
+  function renderTokenPresetState(cc) {
+    var activeVal = Number.isSafeInteger(cc && cc.triggerInputTokens) ? cc.triggerInputTokens : 0
+    document.querySelectorAll(".token-preset-btn[data-token-preset]").forEach(function (btn) {
+      var matches = activeVal > 0 && Number(btn.dataset.tokenPreset) === activeVal
+      btn.setAttribute("aria-pressed", String(matches))
+    })
   }
 
   function renderPolicySummaries(policy) {
-    $("protocolsSummary").textContent = "诊断日志与协议 · 日志" + (policy.log ? "已开" : "已关") + " · " + policy.protocols.length + " 种协议"
-    $("archiveSettingsSummary").textContent = "历史图片与附件 · " + ({ "omit-inline": "省略内联字节（推荐）", omit: "纯文本占位", keep: "完整保留" }[policy.archive.media] || "待选择")
+    var mode = (policy.mode || "fold") === "client-compact" ? "client-compact" : "fold"
+    var isClientCompact = mode === "client-compact"
+    var cc = policy.clientCompact || DEFAULTS.clientCompact
+    var settingsPanel = $("settingsPanel")
+    if (settingsPanel) settingsPanel.dataset.policyEnabled = String(Boolean(policy.enabled))
+    if ($("optEnabledStatePill")) {
+      $("optEnabledStatePill").dataset.on = String(Boolean(policy.enabled))
+      $("optEnabledStatePill").textContent = policy.enabled ? "已开启" : "未开启"
+    }
+    if ($("preconfigNote")) $("preconfigNote").hidden = Boolean(policy.enabled)
+    if ($("wmAdvancedPanel")) $("wmAdvancedPanel").dataset.mode = mode
+    document.querySelectorAll("[data-mode-only]").forEach(function (el) {
+      el.hidden = el.dataset.modeOnly !== mode
+    })
+    renderTokenPresetState(cc)
+    renderScopeFieldBadges(policy)
+    if ($("clientCompactSettingsSummary")) {
+      var tokenTriggerText = cc.triggerInputTokens >= 1000 ? " · 满 " + formatTokenCount(cc.triggerInputTokens) + " tokens 触发" : ""
+      $("clientCompactSettingsSummary").textContent =
+        "高级压缩参数 · 目标 " + formatTokenCount(cc.targetTokens) + " tokens" + tokenTriggerText + " · 每 " + cc.retryEverySteps + " 步补触发"
+    }
+    var modelTargets = isObj(cc.modelTargetTokens) ? cc.modelTargetTokens : {}
+    var modelTargetKeys = Object.keys(modelTargets)
+    if ($("ccModelTargetsBar")) {
+      $("ccModelTargetsBar").hidden = modelTargetKeys.length === 0
+      if (modelTargetKeys.length > 0) {
+        $("ccModelTargetsSummary").textContent =
+          "当前包含 " + modelTargetKeys.length + " 项按模型前缀覆盖的目标用量（" + modelTargetKeys.slice(0, 4).join("、") + (modelTargetKeys.length > 4 ? " 等" : "") + "）。"
+      }
+    }
+    if ($("wmAdvancedSummaryTitle")) {
+      $("wmAdvancedSummaryTitle").textContent = isClientCompact ? "触发与压缩微调" : "触发时机与折叠参数"
+    }
+    if ($("wmTurnsSubTitle")) {
+      $("wmTurnsSubTitle").textContent = isClientCompact ? "轮次触发细节" : "轮次折叠细节"
+    }
+    if ($("wmStepsSubTitle")) {
+      $("wmStepsSubTitle").textContent = isClientCompact ? "步数触发细节" : "步数折叠细节"
+    }
+    if ($("wmAlgoSubTitle")) {
+      $("wmAlgoSubTitle").textContent = isClientCompact ? "步数计数算法" : "步数算法与档案容量"
+    }
+    if ($("wmTriggerTurnsLabel")) {
+      $("wmTriggerTurnsLabel").textContent = isClientCompact ? "第几轮触发客户端压缩" : "第几轮开始打包"
+    }
+    if ($("wmTriggerStepsLabel")) {
+      $("wmTriggerStepsLabel").textContent = isClientCompact ? "第几步触发客户端压缩" : "第几步开始打包"
+    }
+    if ($("advancedOptionsSummary")) {
+      $("advancedOptionsSummary").textContent = isClientCompact
+        ? "高级选项：Anthropic 轮次计数与客户端/模型过滤"
+        : "高级选项：会话标识、压缩检测、协议兼容与模型过滤"
+    }
+    var advCustomized = renderAdvancedSubBadges(policy)
+    if ($("advancedCustomBadge")) {
+      $("advancedCustomBadge").hidden = !advCustomized
+    }
+    $("protocolsSummary").textContent = "诊断日志与适用协议 · 日志" + (policy.log ? "已开" : "已关") + " · " + policy.protocols.length + " 种协议"
+    var mediaLabel = ({ "omit-inline": "省略内联字节（推荐）", omit: "纯文本占位", keep: "完整保留" }[policy.archive.media] || "待选择")
+    var mediaShort = ({ "omit-inline": "省略旧图", omit: "纯文本占位", keep: "保留原图" }[policy.archive.media] || "待选择")
+    $("archiveSettingsSummary").textContent = "历史图片与附件 · " + mediaLabel
     var promptPreset = (policy.archive && policy.archive.promptPreset) || "zh-default"
     var promptPresetLabel = ARCHIVE_PROMPT_PRESET_LABELS[promptPreset] || promptPreset
     var promptCustomized = isArchivePromptsCustomized(policy.archive)
@@ -1552,28 +2075,48 @@
     $("promptPresetLength").value = promptPreset.endsWith("-concise") ? "concise" : "standard"
     $("promptPresetLength").disabled = state.saving || state.loading || language === "bilingual"
     $("promptPresetLanguage").disabled = state.saving || state.loading
+    if ($("promptLengthDisabledHint")) {
+      $("promptLengthDisabledHint").hidden = language !== "bilingual"
+    }
     $("promptSettingsSummary").textContent = "折叠提示词 · " + promptPresetLabel
     $("promptCustomBadge").hidden = !promptCustomized
     $("resetPromptPresetBtn").disabled = !promptCustomized
-    $("sessionSettingsSummary").textContent = "会话切换 · " + ({ "on-epoch-or-compact": "折叠或压缩时切换（推荐）", "always-scoped": "按对话开头区分", "on-epoch": "仅折叠时切换", never: "不切换" }[policy.sessionKey.rotate] || "待选择")
+    var rotateLabel = ({ "on-epoch-or-compact": "折叠或压缩时切换（推荐）", "always-scoped": "按对话开头区分", "on-epoch": "仅折叠时切换", never: "不切换" }[policy.sessionKey.rotate] || "待选择")
+    var rotateShort = ({ "on-epoch-or-compact": "折叠或压缩时切换", "always-scoped": "按对话开头区分", "on-epoch": "仅折叠时切换", never: "不切换会话" }[policy.sessionKey.rotate] || "待选择")
+    $("sessionSettingsSummary").textContent = "会话切换 · " + rotateLabel
+    if ($("archiveBehaviorSummary")) {
+      $("archiveBehaviorSummary").textContent = "归档与会话行为 · " + mediaShort + " · " + promptPresetLabel + " · " + rotateShort
+    }
   }
 
   function renderWatermarkPreview(policy) {
     var wm = policy.watermarks
-    $("watermarkSummary").textContent = "打包时机与效果 · 第 " + wm.triggerTurns + " 轮 / 第 " + wm.triggerSteps + " 步"
-    renderPresetAndAdvancedState(wm)
+    var isClientCompact = (policy.mode || "fold") === "client-compact"
+    var cc = policy.clientCompact || DEFAULTS.clientCompact
+    var tokenHint = isClientCompact && cc.triggerInputTokens >= 1000 ? " · 满 " + formatTokenCount(cc.triggerInputTokens) + " tokens" : ""
+    $("watermarkPreview").dataset.mode = isClientCompact ? "client-compact" : "fold"
+    $("watermarkSummary").textContent = (isClientCompact ? "压缩效果预览" : "触发效果预览") + " · 第 " + wm.triggerTurns + " 轮 / 第 " + wm.triggerSteps + " 步" + tokenHint
+    renderPresetAndAdvancedState(policy)
+
+    if ($("legendChunkLabel")) {
+      $("legendChunkLabel").textContent = isClientCompact ? "触发前 100% 原样透传" : "自动打包的旧历史"
+    }
+    if ($("legendKeepLabel")) {
+      $("legendKeepLabel").textContent = isClientCompact ? "触发客户端压缩刻度" : "原样保留的最新对话"
+    }
 
     var isModelTurns = wm.stepCountMode !== "tool-calls"
+    var advTitle = isClientCompact ? "触发与压缩微调" : "触发时机与折叠参数"
     var stepHelp = $("stepModeHint")
     stepHelp.dataset.baseHelp = stepHelp.dataset.baseHelp || stepHelp.textContent
     stepHelp.textContent = isModelTurns
       ? "按 AI 输出段计数：并行工具合算 1 步，文字回复和归档确认也各算 1 步。"
       : "按工具调用数计数：每次工具调用各算 1 次，普通文字回复不计入。"
     $("wmMaxStepsHelp").textContent = isModelTurns
-      ? "范围：2–10000 步。默认按 AI 输出段计数：并行工具合算 1 步，文字回复也计 1 步。"
-      : "范围：2–10000 次。此模式按工具调用数计：每次工具调用各算 1 次，文字回复不计。"
-    $("wmMaxTurnsHelp").textContent = "范围：2–1000 轮。" + (state.automaticWatermarks.turns ? "按渠道报错填上限，水位自动推算。" : "已手动微调，修改上限将保留原水位；可在高级微调中恢复推荐值。")
-    if (!state.automaticWatermarks.steps) $("wmMaxStepsHelp").textContent += " 已手动微调，修改上限保留原水位。"
+      ? "范围：2–10,000 步。默认按 AI 输出段计数：并行工具合算 1 步，文字回复也计 1 步。"
+      : "范围：2–10,000 次。此模式按工具调用数计：每次工具调用各算 1 次，文字回复不计。"
+    $("wmMaxTurnsHelp").textContent = "范围：2–1,000 轮。" + (state.automaticWatermarks.turns ? "按渠道报错填上限；修改后自动推算安全触发时机。" : "已手动微调，修改上限将保留原触发时机；可在「" + advTitle + "」中恢复推荐值。")
+    if (!state.automaticWatermarks.steps) $("wmMaxStepsHelp").textContent += " 已手动微调，修改上限保留原触发时机。"
     var countToolResults = policy.anthropic.turnCountMode === "user-messages"
     $("turnConceptTitle").textContent = countToolResults ? "Anthropic 计入工具回传" : "你发 1 条消息"
     $("turnConceptDescription").textContent = countToolResults
@@ -1589,91 +2132,194 @@
     $("stepConceptResult").textContent = (countToolResults ? "Anthropic：提问及三次工具回传共 4 条 user 消息 · " : "= 1 轮对话 · ")
       + (isModelTurns ? "4 步执行" : "3 次工具调用（总结不计）")
 
-    var turnsValid =
-      Number.isSafeInteger(wm.maxTurns) && wm.maxTurns >= 2 && wm.maxTurns <= 1000 &&
-      Number.isSafeInteger(wm.triggerTurns) && wm.triggerTurns >= 2 &&
-      Number.isSafeInteger(wm.chunkTurns) && wm.chunkTurns >= 1 &&
-      Number.isSafeInteger(wm.keepRecentTurns) && wm.keepRecentTurns >= 1 &&
-      wm.triggerTurns <= wm.maxTurns &&
-      wm.keepRecentTurns < wm.triggerTurns &&
-      wm.chunkTurns <= wm.triggerTurns - wm.keepRecentTurns
+    var turnsValid = isClientCompact
+      ? (
+        Number.isSafeInteger(wm.maxTurns) && wm.maxTurns >= 2 && wm.maxTurns <= 1000 &&
+        Number.isSafeInteger(wm.triggerTurns) && wm.triggerTurns >= 2 &&
+        wm.triggerTurns <= wm.maxTurns
+      )
+      : (
+        Number.isSafeInteger(wm.maxTurns) && wm.maxTurns >= 2 && wm.maxTurns <= 1000 &&
+        Number.isSafeInteger(wm.triggerTurns) && wm.triggerTurns >= 2 &&
+        Number.isSafeInteger(wm.chunkTurns) && wm.chunkTurns >= 1 &&
+        Number.isSafeInteger(wm.keepRecentTurns) && wm.keepRecentTurns >= 1 &&
+        wm.triggerTurns <= wm.maxTurns &&
+        wm.keepRecentTurns < wm.triggerTurns &&
+        wm.chunkTurns <= wm.triggerTurns - wm.keepRecentTurns
+      )
 
     if (turnsValid) {
-      var keptAfterFirstFold = wm.triggerTurns - wm.chunkTurns
-      var tChunkPct = Math.min(100, (wm.chunkTurns / wm.maxTurns) * 100)
-      var tKeepPct = Math.min(100 - tChunkPct, (keptAfterFirstFold / wm.maxTurns) * 100)
-      var tBufPct = Math.max(0, Math.min(100 - tChunkPct - tKeepPct, ((wm.maxTurns - wm.triggerTurns) / wm.maxTurns) * 100))
+      var tChunkPct, tKeepPct, tBufPct
+      if (isClientCompact) {
+        tChunkPct = Math.min(100, ((wm.triggerTurns - 1) / wm.maxTurns) * 100)
+        tKeepPct = 0
+        tBufPct = Math.max(0, 100 - tChunkPct)
+      } else {
+        var keptAfterFirstFold = wm.triggerTurns - wm.chunkTurns
+        tChunkPct = Math.min(100, (wm.chunkTurns / wm.maxTurns) * 100)
+        tKeepPct = Math.min(100 - tChunkPct, (keptAfterFirstFold / wm.maxTurns) * 100)
+        tBufPct = Math.max(0, Math.min(100 - tChunkPct - tKeepPct, ((wm.maxTurns - wm.triggerTurns) / wm.maxTurns) * 100))
+      }
       $("turnBarChunk").style.width = tChunkPct.toFixed(1) + "%"
       $("turnBarKeep").style.width = tKeepPct.toFixed(1) + "%"
       $("turnBarBuffer").style.width = tBufPct.toFixed(1) + "%"
-      $("turnMeterText").textContent = "发到第 " + wm.triggerTurns + " 轮自动打包 · 上限 " + wm.maxTurns + " 轮"
-      var visibleAfterFirstFold = 1 + keptAfterFirstFold
-      var turnKeepDesc = keptAfterFirstFold === wm.keepRecentTurns
-        ? ("保留最近 " + keptAfterFirstFold + " 轮原样对话")
-        : ("保留最近 " + keptAfterFirstFold + " 轮原样对话（至少保留 " + wm.keepRecentTurns + " 轮）")
-      $("previewTurnSummary").textContent =
-        "· 按轮次：你发的前 " + (wm.triggerTurns - 1) + " 条消息原样发送；发到第 " + wm.triggerTurns +
-        " 轮时，自动把最早的 " + wm.chunkTurns + " 轮打包成 1 条历史档案，" + turnKeepDesc +
-        "（上游此时只算 " + visibleAfterFirstFold + " 轮）。"
+      if ($("turnTriggerMark")) {
+        $("turnTriggerMark").hidden = !isClientCompact
+        if (isClientCompact) {
+          $("turnTriggerMark").style.left = Math.min(99, Math.max(1, tChunkPct)).toFixed(1) + "%"
+        }
+      }
+      $("turnMeterText").textContent = isClientCompact
+        ? ("前 " + (wm.triggerTurns - 1) + " 轮原样透传 · 第 " + wm.triggerTurns + " 轮触发压缩 · 上限 " + wm.maxTurns + " 轮")
+        : ("发到第 " + wm.triggerTurns + " 轮自动打包 · 上限 " + wm.maxTurns + " 轮")
+      if (isClientCompact) {
+        $("previewTurnSummary").textContent =
+          "· 按轮次：前 " + (wm.triggerTurns - 1) + " 轮原样透传；达到第 " + wm.triggerTurns +
+          " 轮时，仅抬高返回给客户端的用量至 " + formatTokenCount(cc.targetTokens) + " tokens，诱发客户端原生本地压缩（发往上游的请求体 0 篡改）。"
+      } else {
+        var keptTurnsFold = wm.triggerTurns - wm.chunkTurns
+        var visibleAfterFirstFold = 1 + keptTurnsFold
+        var turnKeepDesc = keptTurnsFold === wm.keepRecentTurns
+          ? ("保留最近 " + keptTurnsFold + " 轮原样对话")
+          : ("保留最近 " + keptTurnsFold + " 轮原样对话（至少保留 " + wm.keepRecentTurns + " 轮）")
+        $("previewTurnSummary").textContent =
+          "· 按轮次：你发的前 " + (wm.triggerTurns - 1) + " 条消息原样发送；发到第 " + wm.triggerTurns +
+          " 轮时，自动把最早的 " + wm.chunkTurns + " 轮打包成 1 条历史档案，" + turnKeepDesc +
+          "（上游此时只算 " + visibleAfterFirstFold + " 轮）。"
+      }
     } else {
       $("turnBarChunk").style.width = "0%"
       $("turnBarKeep").style.width = "0%"
       $("turnBarBuffer").style.width = "0%"
+      if ($("turnTriggerMark")) $("turnTriggerMark").hidden = true
       $("turnMeterText").textContent = "等待填写有效的轮次上限"
-      $("previewTurnSummary").textContent = "· 按轮次：请输入不小于 2 的有效轮次上限，系统会自动推算安全打包时机。"
+      $("previewTurnSummary").textContent = "· 按轮次：请输入不小于 2 的有效轮次上限，系统会自动推算安全触发时机。"
     }
 
-    var stepsValid =
-      Number.isSafeInteger(wm.maxSteps) && wm.maxSteps >= 2 && wm.maxSteps <= 10000 &&
-      Number.isSafeInteger(wm.triggerSteps) && wm.triggerSteps >= 2 &&
-      Number.isSafeInteger(wm.chunkSteps) && wm.chunkSteps >= 1 &&
-      Number.isSafeInteger(wm.keepRecentSteps) && wm.keepRecentSteps >= 0 &&
-      wm.triggerSteps <= wm.maxSteps &&
-      wm.keepRecentSteps < wm.triggerSteps &&
-      wm.chunkSteps <= wm.triggerSteps - wm.keepRecentSteps
+    var stepsValid = isClientCompact
+      ? (
+        Number.isSafeInteger(wm.maxSteps) && wm.maxSteps >= 2 && wm.maxSteps <= 10000 &&
+        Number.isSafeInteger(wm.triggerSteps) && wm.triggerSteps >= 2 &&
+        wm.triggerSteps <= wm.maxSteps
+      )
+      : (
+        Number.isSafeInteger(wm.maxSteps) && wm.maxSteps >= 2 && wm.maxSteps <= 10000 &&
+        Number.isSafeInteger(wm.triggerSteps) && wm.triggerSteps >= 2 &&
+        Number.isSafeInteger(wm.chunkSteps) && wm.chunkSteps >= 1 &&
+        Number.isSafeInteger(wm.keepRecentSteps) && wm.keepRecentSteps >= 0 &&
+        wm.triggerSteps <= wm.maxSteps &&
+        wm.keepRecentSteps < wm.triggerSteps &&
+        wm.chunkSteps <= wm.triggerSteps - wm.keepRecentSteps
+      )
 
     if (stepsValid) {
-      var keptStepsAfterFirstFold = wm.triggerSteps - wm.chunkSteps
-      var sChunkPct = Math.min(100, (wm.chunkSteps / wm.maxSteps) * 100)
-      var sKeepPct = Math.min(100 - sChunkPct, (keptStepsAfterFirstFold / wm.maxSteps) * 100)
-      var sBufPct = Math.max(0, Math.min(100 - sChunkPct - sKeepPct, ((wm.maxSteps - wm.triggerSteps) / wm.maxSteps) * 100))
+      var sChunkPct, sKeepPct, sBufPct
+      if (isClientCompact) {
+        sChunkPct = Math.min(100, ((wm.triggerSteps - 1) / wm.maxSteps) * 100)
+        sKeepPct = 0
+        sBufPct = Math.max(0, 100 - sChunkPct)
+      } else {
+        var keptStepsAfterFirstFold = wm.triggerSteps - wm.chunkSteps
+        sChunkPct = Math.min(100, (wm.chunkSteps / wm.maxSteps) * 100)
+        sKeepPct = Math.min(100 - sChunkPct, (keptStepsAfterFirstFold / wm.maxSteps) * 100)
+        sBufPct = Math.max(0, Math.min(100 - sChunkPct - sKeepPct, ((wm.maxSteps - wm.triggerSteps) / wm.maxSteps) * 100))
+      }
       $("stepBarChunk").style.width = sChunkPct.toFixed(1) + "%"
       $("stepBarKeep").style.width = sKeepPct.toFixed(1) + "%"
       $("stepBarBuffer").style.width = sBufPct.toFixed(1) + "%"
-      $("stepMeterText").textContent = isModelTurns
-        ? ("AI 执行满 " + wm.triggerSteps + " 步自动打包 · 上限 " + wm.maxSteps + " 步")
-        : ("调用满 " + wm.triggerSteps + " 次工具自动打包 · 上限 " + wm.maxSteps + " 次")
-      var stepKeepUnit = isModelTurns ? "步" : "次"
-      var stepKeepDesc = keptStepsAfterFirstFold === wm.keepRecentSteps
-        ? ("保留最近 " + keptStepsAfterFirstFold + " " + stepKeepUnit + "原样上下文")
-        : ("保留最近 " + keptStepsAfterFirstFold + " " + stepKeepUnit + "原样上下文（至少保留 " + wm.keepRecentSteps + " " + stepKeepUnit + "）")
-      $("previewStepSummary").textContent = isModelTurns
-        ? ("· 按步数：AI 累计干满 " + wm.triggerSteps + " 步（调工具或回复）时，自动把最早约 " + wm.chunkSteps +
-          " 步的执行记录无损打包，" + stepKeepDesc + "；单轮内触发打包不会多算你的轮次。")
-        : ("· 按步数（逐条工具模式）：累计调用满 " + wm.triggerSteps + " 次工具时，自动把最早约 " + wm.chunkSteps +
-          " 次记录无损打包，" + stepKeepDesc + "。")
+      if ($("stepTriggerMark")) {
+        $("stepTriggerMark").hidden = !isClientCompact
+        if (isClientCompact) {
+          $("stepTriggerMark").style.left = Math.min(99, Math.max(1, sChunkPct)).toFixed(1) + "%"
+        }
+      }
+      $("stepMeterText").textContent = isClientCompact
+        ? (isModelTurns
+          ? ("前 " + (wm.triggerSteps - 1) + " 步原样透传 · 第 " + wm.triggerSteps + " 步触发压缩 · 上限 " + wm.maxSteps + " 步")
+          : ("前 " + (wm.triggerSteps - 1) + " 次原样透传 · 第 " + wm.triggerSteps + " 次触发压缩 · 上限 " + wm.maxSteps + " 次"))
+        : (isModelTurns
+          ? ("AI 执行满 " + wm.triggerSteps + " 步自动打包 · 上限 " + wm.maxSteps + " 步")
+          : ("调用满 " + wm.triggerSteps + " 次工具自动打包 · 上限 " + wm.maxSteps + " 次"))
+      if (isClientCompact) {
+        $("previewStepSummary").textContent = isModelTurns
+          ? ("· 按步数：AI 累计满 " + wm.triggerSteps + " 步时，诱发客户端主动压缩；压缩后历史缩回 1–2 轮自动重置。")
+          : ("· 按步数（逐条工具模式）：累计调用满 " + wm.triggerSteps + " 次工具时，诱发客户端主动压缩。")
+      } else {
+        var keptStepsFold = wm.triggerSteps - wm.chunkSteps
+        var stepKeepUnit = isModelTurns ? "步" : "次"
+        var stepKeepDesc = keptStepsFold === wm.keepRecentSteps
+          ? ("保留最近 " + keptStepsFold + " " + stepKeepUnit + "原样上下文")
+          : ("保留最近 " + keptStepsFold + " " + stepKeepUnit + "原样上下文（至少保留 " + wm.keepRecentSteps + " " + stepKeepUnit + "）")
+        $("previewStepSummary").textContent = isModelTurns
+          ? ("· 按步数：AI 累计干满 " + wm.triggerSteps + " 步（调工具或回复）时，自动把最早约 " + wm.chunkSteps +
+            " 步的执行记录无损打包，" + stepKeepDesc + "；单轮内触发打包不会多算你的轮次。")
+          : ("· 按步数（逐条工具模式）：累计调用满 " + wm.triggerSteps + " 次工具时，自动把最早约 " + wm.chunkSteps +
+            " 次记录无损打包，" + stepKeepDesc + "。")
+      }
     } else {
       $("stepBarChunk").style.width = "0%"
       $("stepBarKeep").style.width = "0%"
       $("stepBarBuffer").style.width = "0%"
+      if ($("stepTriggerMark")) $("stepTriggerMark").hidden = true
       $("stepMeterText").textContent = "等待填写有效的步数上限"
-      $("previewStepSummary").textContent = "· 按步数：请输入 2 到 10000 之间的有效上限，系统会自动推算安全打包时机。"
+      $("previewStepSummary").textContent = "· 按步数：请输入 2 到 10,000 之间的有效上限，系统会自动推算安全触发时机。"
     }
-    $("watermarkSummary").textContent =
-      (turnsValid ? "第 " + wm.triggerTurns + " 轮触发 · 至少留 " + wm.keepRecentTurns + " 轮" : "轮次设置待完善") +
-      " / " +
-      (stepsValid
-        ? (isModelTurns ? "第 " + wm.triggerSteps + " 步触发 · 至少留 " + wm.keepRecentSteps + " 步" : "第 " + wm.triggerSteps + " 次工具调用触发 · 至少留 " + wm.keepRecentSteps + " 次")
-        : "步数设置待完善")
+    if ($("previewTokenSummary")) {
+      var showTokenLine = isClientCompact && Number.isSafeInteger(cc.triggerInputTokens) && cc.triggerInputTokens >= 1000
+      $("previewTokenSummary").hidden = !showTokenLine
+      if (showTokenLine) {
+        $("previewTokenSummary").textContent =
+          "· 按上下文大小：上游真实输入达 " + formatTokenCount(cc.triggerInputTokens) +
+          " tokens 时提前诱发本地压缩（压缩后自动冷却防循环）。"
+      }
+    }
+    $("watermarkSummary").textContent = isClientCompact
+      ? ("压缩效果预览 · " +
+        (turnsValid ? "第 " + wm.triggerTurns + " 轮" : "轮次待完善") +
+        " / " +
+        (stepsValid ? (isModelTurns ? "第 " + wm.triggerSteps + " 步" : "第 " + wm.triggerSteps + " 次工具调用") : "步数待完善") +
+        tokenHint)
+      : ("触发效果预览 · " +
+        (turnsValid ? "第 " + wm.triggerTurns + " 轮（留 " + wm.keepRecentTurns + " 轮）" : "轮次待完善") +
+        " / " +
+        (stepsValid
+          ? (isModelTurns ? "第 " + wm.triggerSteps + " 步（留 " + wm.keepRecentSteps + " 步）" : "第 " + wm.triggerSteps + " 次工具调用（留 " + wm.keepRecentSteps + " 次）")
+          : "步数待完善"))
   }
 
   function renderFormFromPolicy(policy) {
-    state.automaticWatermarks = {
-      turns: isAutomaticWatermarkGroup(policy.watermarks, "turns"),
-      steps: isAutomaticWatermarkGroup(policy.watermarks, "steps"),
+    if (Number.isSafeInteger(policy.watermarks.maxTurns) && policy.watermarks.maxTurns >= 2) {
+      state.automaticWatermarks.turns = isAutomaticWatermarkGroup(policy.watermarks, "turns")
+    }
+    if (Number.isSafeInteger(policy.watermarks.maxSteps) && policy.watermarks.maxSteps >= 2) {
+      state.automaticWatermarks.steps = isAutomaticWatermarkGroup(policy.watermarks, "steps")
     }
 
     $("optEnabled").checked = !!policy.enabled
+    var modeValue = policy.mode === "client-compact" ? "client-compact" : "fold"
+    document.querySelectorAll('input[name="rolloverMode"]').forEach(function (input) {
+      input.checked = input.value === modeValue
+    })
+    var cc = policy.clientCompact || DEFAULTS.clientCompact
+    var tokenTriggerEnabled = Number.isSafeInteger(cc.triggerInputTokens) && cc.triggerInputTokens > 0
+    $("ccTargetTokens").value = cc.targetTokens
+    $("ccEnableTokenTrigger").checked = tokenTriggerEnabled
+    var tokenInput = $("ccTriggerInputTokens")
+    tokenInput.disabled = !tokenTriggerEnabled
+    if (tokenInput.closest(".client-compact-token-input")) {
+      tokenInput.closest(".client-compact-token-input").dataset.disabled = String(!tokenTriggerEnabled)
+    }
+    if ($("tokenPresetLabel")) {
+      $("tokenPresetLabel").textContent = tokenTriggerEnabled ? "快选：" : "快选并启用："
+    }
+    if (tokenTriggerEnabled) {
+      tokenInput.value = cc.triggerInputTokens
+      tokenInput.dataset.lastValid = String(cc.triggerInputTokens)
+    } else {
+      tokenInput.value = ""
+    }
+    $("ccRetryEverySteps").value = cc.retryEverySteps
+    $("ccRewriteTurnLimitError").checked = cc.rewriteTurnLimitError !== false
     $("optLog").checked = !!policy.log
 
     $("protoResponses").checked = policy.protocols.includes("responses")
@@ -1775,8 +2421,16 @@
         ? Number(kbInput.dataset.rawBytes)
         : (Number.isSafeInteger(kbVal) && kbVal >= 0 ? kbVal * 1024 : -1)
 
+    var modeEl = document.querySelector('input[name="rolloverMode"]:checked')
+    var activeScopeOverride = state.scope === GLOBAL_SCOPE ? null : (state.doc && state.doc.providers ? state.doc.providers[state.scope] : null)
+    var existingMerged = mergePolicy(state.doc, activeScopeOverride)
+    var existingModelTargets = isObj(existingMerged.clientCompact && existingMerged.clientCompact.modelTargetTokens)
+      ? clone(existingMerged.clientCompact.modelTargetTokens)
+      : {}
+
     return {
       enabled: $("optEnabled").checked,
+      mode: modeEl ? modeEl.value : "fold",
       log: $("optLog").checked,
       protocols: protocols,
       agents: parseListInput($("filterAgents").value),
@@ -1793,6 +2447,13 @@
         keepRecentSteps: readNumberInput("wmKeepRecentSteps"),
         maxArchiveChunks: readNumberInput("wmMaxArchiveChunks"),
         maxArchiveBytes: resolvedMaxArchiveBytes,
+      },
+      clientCompact: {
+        targetTokens: readNumberInput("ccTargetTokens"),
+        triggerInputTokens: $("ccEnableTokenTrigger").checked ? readNumberInput("ccTriggerInputTokens") : 0,
+        retryEverySteps: readNumberInput("ccRetryEverySteps"),
+        rewriteTurnLimitError: $("ccRewriteTurnLimitError").checked,
+        modelTargetTokens: existingModelTargets,
       },
       archive: {
         media: archiveMediaEl ? archiveMediaEl.value : "omit-inline",
@@ -1832,9 +2493,23 @@
     }
   }
 
-  function revealField(field) {
+  function revealField(field, instant) {
+    var opened = []
     for (var parent = field.parentElement; parent; parent = parent.parentElement) {
-      if (parent.tagName === "DETAILS") parent.open = true
+      if (parent.tagName === "DETAILS") {
+        if (instant && !parent.open) {
+          parent.classList.add("no-transition")
+          opened.push(parent)
+        }
+        parent.open = true
+      }
+    }
+    if (opened.length && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          opened.forEach(function (el) { el.classList.remove("no-transition") })
+        })
+      })
     }
   }
 
@@ -1850,37 +2525,58 @@
       else field.removeAttribute("aria-describedby")
     })
     $("locateErrorButton").hidden = !error
-    if (!error || !state.revealValidation || error.scope !== state.scope) return
-    var field = $(error.field)
-    if (!field) return
-    var message = $(error.field + "Error")
-    if (!message) {
-      message = document.createElement("p")
-      message.id = error.field + "Error"
-      message.className = "field-error"
-      message.dataset.fieldError = error.field
-      var host = field.closest(".field, .limit-card, .protocol-row, .radio-list") || field.parentElement
-      host.appendChild(message)
-    }
-    message.hidden = false
-    message.textContent = error.message
-    field.setAttribute("aria-invalid", "true")
-    field.setAttribute("aria-describedby", ((field.getAttribute("aria-describedby") || "") + " " + message.id).trim())
-    revealField(field)
+    if (!error || !state.revealValidation) return
+    var activeErrors = getPolicyValidations(getActivePolicy())
+    var shownFields = new Set()
+    activeErrors.forEach(function (item) {
+      if (shownFields.has(item.field)) return
+      var field = $(item.field)
+      if (!field) return
+      shownFields.add(item.field)
+      var message = $(item.field + "Error")
+      if (!message) {
+        message = document.createElement("p")
+        message.id = item.field + "Error"
+        message.className = "field-error"
+        message.dataset.fieldError = item.field
+        var host = field.closest(".field, .limit-card, .protocol-row, .radio-list") || field.parentElement
+        host.appendChild(message)
+      }
+      message.hidden = false
+      message.textContent = item.message
+      field.setAttribute("aria-invalid", "true")
+      field.setAttribute("aria-describedby", ((field.getAttribute("aria-describedby") || "") + " " + message.id).trim())
+      revealField(field)
+    })
   }
 
   function locateValidationError() {
     var error = state.validationError
     if (!error || state.saving || state.loading) return
+    var scopeChanged = state.scope !== error.scope
     state.scope = error.scope
     state.revealValidation = true
-    navigateToView("#settingsPanel")
-    renderAll()
+    if (state.view !== "settingsPanel") {
+      navigateToView("#settingsPanel")
+    }
+    if (scopeChanged) renderAll()
+    else updateDerivedUi()
     var field = $(error.field)
-    if (field) {
-      revealField(field)
-      field.scrollIntoView({ block: "center" })
-      field.focus({ preventScroll: true })
+    if (field && !field.closest("[hidden]")) {
+      revealField(field, true)
+      var scrollAndFocus = function () {
+        field.scrollIntoView({ block: "center" })
+        field.focus({ preventScroll: true })
+      }
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(scrollAndFocus)
+      else scrollAndFocus()
+    } else {
+      var fallback = document.querySelector('input[name="rolloverMode"]:checked') || $("providerSelect")
+      if (fallback) {
+        fallback.scrollIntoView({ block: "center" })
+        fallback.focus({ preventScroll: true })
+      }
+      announceStatus("该报错项在当前模式下隐藏：" + error.message)
     }
   }
 
@@ -1893,8 +2589,8 @@
     $("reloadButton").disabled = busy
     $("discardEditsButton").disabled = busy
     $("removeProviderBtn").disabled = busy
-    $("resetScopeButton").disabled = busy || !state.configLoaded
-    $("undoScopeButton").disabled = busy || !state.undo
+    $("resetScopeButton").disabled = busy || !state.configLoaded || isScopeAlreadySafeReset(state.doc, state.scope)
+    $("undoScopeButton").disabled = busy || !state.undoStack.length
     document.querySelectorAll("#configuredChips button").forEach(function (button) { button.disabled = busy })
     updateProviderCopyControls()
   }
@@ -1909,6 +2605,7 @@
     renderJsonPreview()
     state.dirty = state.configLoaded && configSignature(state.doc) !== configSignature(state.savedDoc)
     state.validationError = getDocumentValidation(state.doc)
+    if (!state.validationError) state.revealValidation = false
     renderDraftChanges()
     renderDraftRecovery()
     var protectDraft = state.dirty || Boolean(state.recovery)
@@ -1916,15 +2613,15 @@
       globalThis[protectDraft ? "addEventListener" : "removeEventListener"]("beforeunload", guardUnsavedDraft)
       unloadGuardActive = protectDraft
     }
-    persistDraft()
+    schedulePersistDraft()
     renderProviderSelect()
     $("footerScope").textContent = "当前编辑：" + scopeLabel(state.scope)
     $("retryDraftBackupButton").hidden = !state.draftReadFailed && (!state.draftStorageFailed || !state.dirty)
     $("retryDraftBackupButton").disabled = state.saving || state.loading || Boolean(state.recovery)
     $("retryDraftBackupButton").textContent = state.draftReadFailed ? "重试查找草稿" : "重试备份"
 
-    var canSave = state.configLoaded && state.dirty && !state.saving && !state.loading && !state.validationError && !state.recovery && !state.draftReadFailed
-    $("saveTopButton").disabled = !canSave
+    var offline = isOfflinePreview()
+    var canSave = !offline && state.configLoaded && state.dirty && !state.saving && !state.loading && !state.validationError && !state.recovery && !state.draftReadFailed
     $("saveBottomButton").disabled = !canSave
     setSaveButtonsBusy(state.saving)
     setConfigBusy()
@@ -1937,19 +2634,22 @@
       showBanner("未能检查旧草稿。当前配置已载入，请重试查找后再继续编辑。", "error")
       setFooterStatus("草稿恢复检查失败，请重试查找草稿")
     } else if (state.validationError) {
-      showBanner(state.revealValidation ? state.validationError.message : "", "error")
-      setFooterStatus("存在配置错误，点击「定位错误」修正后保存")
+      showBanner("", "")
+      setFooterStatus(state.validationError.message, "error")
     } else if (state.saving || state.loading) {
       setFooterStatus(state.saving ? "正在保存，完成前暂不能编辑…" : "正在读取配置，原有草稿会保留至读取成功…")
-    } else if (state.dirty && (state.draftStorageFailed || state.draftStoragePending)) {
+    } else if (state.dirty && state.draftStorageFailed) {
       showBanner(state.notice ? state.notice.text : "", state.notice ? state.notice.tone : "")
-      setFooterStatus(state.draftStorageFailed ? "草稿备份失败，请重试或保存后离开" : "正在备份草稿，离开前请稍候")
+      setFooterStatus("草稿备份失败，请重试或保存后离开")
     } else if (state.notice) {
       showBanner(state.notice.text, state.notice.tone)
-      setFooterStatus(state.notice.footer || (state.dirty ? "有未保存更改，点击「保存配置」立即生效" : "已载入 Magpie 当前配置，无需再次保存"))
+      setFooterStatus(state.notice.footer || (offline ? "离线预览模式 · 需在 Magpie 内保存" : state.dirty ? "有未保存更改，点击「保存配置」立即生效" : "已载入 Magpie 当前配置，无需再次保存"))
+    } else if (offline) {
+      showBanner("", "")
+      setFooterStatus(state.dirty ? ("离线预览模式 · " + state.changedScopes.length + " 个范围已修改（需在 Magpie 内保存）") : "离线预览模式 · 仅预览体验，需在 Magpie 内保存")
     } else if (state.dirty) {
       showBanner("", "")
-      setFooterStatus(state.changedScopes.length + " 个范围待保存" + (state.draftStorageFailed ? " · 备份失败，请重试或保存后离开" : state.draftStoragePending ? " · 正在备份，离开前请稍候" : draftStorage.kind === "service" ? " · 已临时备份，刷新可恢复；重启后台清除" : " · 已备份至本标签页，刷新可恢复"))
+      setFooterStatus(state.changedScopes.length + " 个范围待保存" + (draftStorage.kind === "service" ? " · 已临时备份，刷新可恢复" : " · 已备份至本标签页，刷新可恢复"))
     } else {
       showBanner("", "")
       setFooterStatus("已载入 Magpie 当前配置，无需再次保存")
@@ -1958,18 +2658,29 @@
   }
 
   function setSaveButtonsBusy(isBusy) {
-    [$("saveTopButton"), $("saveBottomButton")].forEach(function (button) {
-      button.textContent = isBusy ? "正在保存…" : state.changedScopes.length ? "保存全部 " + state.changedScopes.length + " 个范围" : "保存配置"
-      if (isBusy) button.setAttribute("aria-busy", "true")
-      else button.removeAttribute("aria-busy")
-    })
+    var button = $("saveBottomButton")
+    if (!button) return
+    button.textContent = isBusy
+      ? "正在保存…"
+      : isOfflinePreview()
+        ? "仅 Magpie 内可保存"
+        : state.changedScopes.length === 1
+          ? "保存当前配置"
+          : state.changedScopes.length > 1
+            ? "保存全部 " + state.changedScopes.length + " 个范围"
+            : "保存配置"
+    if (isBusy) button.setAttribute("aria-busy", "true")
+    else button.removeAttribute("aria-busy")
   }
 
-  function commitFormToDoc() {
+  function commitFormToDoc(options) {
     if (state.saving || state.loading || !state.configLoaded) return
     if (state.recovery || state.draftReadFailed) return
+    var skipManualUndo = Boolean(options && options.skipManualUndo)
+    var shouldSnapManualUndo = !skipManualUndo && state.undoStack.length > 0 && !state.undoStack[state.undoStack.length - 1].manual
+    var beforeManualDoc = shouldSnapManualUndo ? clone(state.doc) : null
+    var beforeManualScope = state.scope
     state.notice = null
-    state.undo = null
     var nextPolicy = readFormPolicy()
     if (state.scope === GLOBAL_SCOPE) {
       var providers = state.doc.providers
@@ -1980,6 +2691,9 @@
         state.doc.providers[state.scope],
         buildSparseProviderOverride(state.doc, nextPolicy),
       )
+    }
+    if (beforeManualDoc) {
+      pushUndo("撤销最近编辑", beforeManualDoc, beforeManualScope, true)
     }
     renderProviderSelect()
     renderWatermarkPreview(nextPolicy)
@@ -2638,12 +3352,55 @@
       state.automaticWatermarks.turns = isAutomaticWatermarkGroup(readFormPolicy().watermarks, "turns")
     } else if (target && ["wmTriggerSteps", "wmChunkSteps", "wmKeepRecentSteps"].includes(target.id)) {
       state.automaticWatermarks.steps = isAutomaticWatermarkGroup(readFormPolicy().watermarks, "steps")
+    } else if (target && target.id === "ccTriggerInputTokens") {
+      var parsedTok = readNumberInput("ccTriggerInputTokens")
+      if (Number.isSafeInteger(parsedTok) && parsedTok >= 1000 && parsedTok <= 10000000) {
+        target.dataset.lastValid = String(parsedTok)
+      }
     }
     commitFormToDoc()
   }
 
   function bindEvents() {
     $("providerSearch").addEventListener("input", function () { renderProviderSelect() })
+    $("providerSearch").addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" || event.isComposing) return
+      var select = $("providerSelect")
+      var query = $("providerSearch").value.trim().toLocaleLowerCase()
+      if (!query) return
+      var firstMatch = Array.from(select.options).find(function (opt) {
+        return opt.value !== GLOBAL_SCOPE && opt.dataset.matched === "true"
+      })
+      if (firstMatch) {
+        event.preventDefault()
+        if (state.scope === firstMatch.value) {
+          announceStatus("当前已在渠道 " + scopeLabel(firstMatch.value))
+          return
+        }
+        state.copyTargets = []
+        state.scope = firstMatch.value
+        state.notice = null
+        state.diagnostics.page = 0
+        renderAll()
+        announceStatus("已切换至渠道 " + scopeLabel(firstMatch.value))
+      }
+    })
+    if ($("jumpToProviderCopyBtn")) {
+      $("jumpToProviderCopyBtn").addEventListener("click", function () {
+        var panel = $("providerCopyPanel")
+        if (!panel || panel.hidden) return
+        panel.open = true
+        panel.scrollIntoView({ block: "center" })
+        var target = $("providerCopySearch") || $("providerCopySelectAll")
+        if (target && !target.disabled) target.focus({ preventScroll: true })
+      })
+    }
+    if ($("retryProvidersBtn")) {
+      $("retryProvidersBtn").addEventListener("click", function () { loadProviders() })
+    }
+    if (typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(pointer: fine)").matches) {
+      $("providerSearch").placeholder = "按渠道 ID 或名称筛选（按 / 聚焦，回车选中首项）"
+    }
     $("retryDraftBackupButton").addEventListener("click", async function () {
       if (state.saving || state.loading || state.recovery) return
       if (state.draftReadFailed) {
@@ -2655,7 +3412,7 @@
         return
       }
       lastDraftSignature = undefined
-      persistDraft()
+      schedulePersistDraft(true)
       updateDerivedUi()
     })
     $("draftRecoverySelect").addEventListener("change", function (event) {
@@ -2667,7 +3424,7 @@
     document.querySelectorAll(".page-nav a, a.diagnostics-link, a[href='#performancePanel']").forEach(function (link) {
       link.addEventListener("click", function (event) {
         event.preventDefault()
-        navigateToView(link.hash)
+        navigateToView(link.hash, true)
       })
     })
     $("providerCopySelectAll").addEventListener("click", function () {
@@ -2693,7 +3450,10 @@
       var source = mergePolicy(state.doc, state.doc.providers[state.copySource] || null)
       var sourceName = (state.providers.find(function (item) { return item.id === state.copySource }) || {}).name || state.copySource
       var sourceMode = source.watermarks.stepCountMode === "tool-calls" ? "工具调用数" : "AI 输出段"
-      $("providerCopyDialogPreview").textContent = "来源策略：" + (source.enabled ? "已启用" : "未启用") + " · " + source.watermarks.maxTurns + " 轮 / " + source.watermarks.maxSteps + " 步 · " + sourceMode + "计数 · " + source.protocols.join("、")
+      var modeDesc = (source.mode || "fold") === "client-compact"
+        ? "客户端原生压缩（目标 " + formatTokenCount(source.clientCompact.targetTokens) + " tokens" + (source.clientCompact.triggerInputTokens >= 1000 ? " / 满 " + formatTokenCount(source.clientCompact.triggerInputTokens) + " tokens 触发" : "") + "）"
+        : "历史折叠"
+      $("providerCopyDialogPreview").textContent = "来源策略：" + (source.enabled ? "已启用" : "未启用") + " · " + modeDesc + " · " + source.watermarks.maxTurns + " 轮 / " + source.watermarks.maxSteps + " 步 · " + sourceMode + "计数 · " + source.protocols.join("、")
       $("providerCopyDialogTargets").textContent = "来源“" + sourceName + "”将复制到：" + state.copyDialogTargets.map(function (id) {
         var target = state.providers.find(function (item) { return item.id === id })
         return target && target.name && target.name !== id ? id + "（" + target.name + "）" : id
@@ -2711,15 +3471,19 @@
         return
       }
       var source = mergePolicy(state.doc, state.doc.providers[state.copySource] || null)
-      state.undo = null
+      var prevDoc = clone(state.doc)
+      var prevScope = state.scope
       state.copyDialogTargets.forEach(function (id) {
         state.doc.providers[id] = copyProviderPolicy(state.doc, source, state.doc.providers[id], state.doc.providers[state.copySource])
       })
+      pushUndo("撤销批量复制", prevDoc, prevScope)
+      var copiedNames = state.copyDialogTargets.map(scopeLabel).join("、")
       state.copyTargets = []
       state.copyDialogTargets = []
       state.copySource = null
-      state.notice = { text: "已复制到所选渠道的草稿；保存配置后才会写入 Magpie。", tone: "success", footer: "渠道草稿已更新，尚未保存" }
+      state.notice = { text: "已复制到 " + copiedNames + " 的草稿（可点击「撤销批量复制」回退，或在上方待保存列表切换核对）；保存后生效。", tone: "success", footer: "渠道草稿已更新，尚未保存" }
       renderAll()
+      if ($("draftChanges")) $("draftChanges").open = true
       $("providerCopySelectAll").focus({ preventScroll: true })
     })
     $("providerSelect").addEventListener("change", function (ev) {
@@ -2748,11 +3512,11 @@
       applyScopeAction(action)
     })
     $("undoScopeButton").addEventListener("click", function () {
-      if (!state.undo || state.saving || state.loading) return
-      state.doc = state.undo.doc
-      state.scope = state.undo.scope
-      state.undo = null
-      state.notice = { text: "已撤销，恢复到操作前的草稿。", tone: "success" }
+      if (!state.undoStack.length || state.saving || state.loading) return
+      var entry = state.undoStack.pop()
+      state.doc = entry.doc
+      state.scope = entry.scope
+      state.notice = { text: "已执行「" + entry.label + "」，恢复到操作前的草稿。", tone: "success" }
       renderAll()
       $("providerSelect").focus()
     })
@@ -2763,8 +3527,8 @@
       state.doc = normalizeDocument(state.recovery.doc)
       state.scope = state.recovery.scope
       state.recovery = null
-      state.undo = null
-      state.revealValidation = true
+      clearUndo()
+      state.revealValidation = Boolean(getDocumentValidation(state.doc))
       state.notice = { text: "已恢复未保存草稿；请检查后保存，尚未写入 Magpie。", tone: "success" }
       navigateToView("#settingsPanel")
       renderAll()
@@ -2793,13 +3557,16 @@
       state.loading = false
       state.recoveryOptions = state.recoveryOptions.filter(function (draft) { return draft !== selectedRecovery })
       state.recovery = state.recoveryOptions[0] || null
-      persistDraft()
+      schedulePersistDraft()
       state.notice = { text: "已丢弃旧草稿，继续使用 Magpie 中的配置。", tone: "success" }
       updateDerivedUi()
       $("providerSelect").focus()
     })
 
     $("autoDeriveWmBtn").addEventListener("click", function () {
+      if (state.saving || state.loading || !state.configLoaded) return
+      var prevDoc = clone(state.doc)
+      var prevScope = state.scope
       var rawTurns = readNumberInput("wmMaxTurns")
       var rawSteps = readNumberInput("wmMaxSteps")
       var safeTurns = Number.isSafeInteger(rawTurns) && rawTurns >= 2 ? rawTurns : DEFAULTS.watermarks.maxTurns
@@ -2813,15 +3580,33 @@
       $("wmTriggerSteps").value = derived.triggerSteps
       $("wmChunkSteps").value = derived.chunkSteps
       $("wmKeepRecentSteps").value = derived.keepRecentSteps
-      $("wmStepCountMode").value = DEFAULTS.watermarks.stepCountMode
-      $("wmMaxArchiveChunks").value = DEFAULTS.watermarks.maxArchiveChunks
-      var kbInput = $("wmMaxArchiveKB")
-      var defaultKb = String(Math.round(DEFAULTS.watermarks.maxArchiveBytes / 1024))
-      kbInput.value = defaultKb
-      kbInput.dataset.rawBytes = String(DEFAULTS.watermarks.maxArchiveBytes)
-      kbInput.dataset.displayKb = defaultKb
       state.automaticWatermarks = { turns: true, steps: true }
-      commitFormToDoc()
+      commitFormToDoc({ skipManualUndo: true })
+      if (configSignature(prevDoc) !== configSignature(state.doc)) {
+        pushUndo("撤销重算时机", prevDoc, prevScope)
+        state.notice = { text: "已按当前上限重算触发与打包比例（步数算法与档案容量保持不变，可撤销）。", tone: "success" }
+        updateDerivedUi()
+      }
+    })
+
+    document.querySelectorAll(".token-preset-btn[data-token-preset]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (state.saving || state.loading || !state.configLoaded) return
+        var val = Number(btn.dataset.tokenPreset)
+        if (!Number.isSafeInteger(val) || val < 1000) return
+        var toggle = $("ccEnableTokenTrigger")
+        var tokenInput = $("ccTriggerInputTokens")
+        toggle.checked = true
+        tokenInput.disabled = false
+        if (tokenInput.closest(".client-compact-token-input")) {
+          tokenInput.closest(".client-compact-token-input").dataset.disabled = "false"
+        }
+        if ($("tokenPresetLabel")) $("tokenPresetLabel").textContent = "快选："
+        tokenInput.value = String(val)
+        tokenInput.dataset.lastValid = String(val)
+        commitFormToDoc()
+        announceStatus("已开启按上下文大小触发，阈值设为 " + formatTokenCount(val) + " tokens")
+      })
     })
 
     document.querySelectorAll(".preset-btn[data-preset]").forEach(function (btn) {
@@ -2829,6 +3614,8 @@
         if (state.saving || state.loading) return
         var preset = PRESETS[btn.dataset.preset]
         if (!preset) return
+        var prevDoc = clone(state.doc)
+        var prevScope = state.scope
         $("wmMaxTurns").value = preset.maxTurns
         $("wmTriggerTurns").value = preset.triggerTurns
         $("wmChunkTurns").value = preset.chunkTurns
@@ -2838,7 +3625,13 @@
         $("wmChunkSteps").value = preset.chunkSteps
         $("wmKeepRecentSteps").value = preset.keepRecentSteps
         state.automaticWatermarks = { turns: true, steps: true }
-        commitFormToDoc()
+        commitFormToDoc({ skipManualUndo: true })
+        if (configSignature(prevDoc) !== configSignature(state.doc)) {
+          pushUndo("撤销套用预设", prevDoc, prevScope)
+          state.notice = { text: "已套用预设（" + preset.maxTurns + " 轮 / " + preset.maxSteps + " 步，可撤销）；保存后生效。", tone: "success" }
+          updateDerivedUi()
+        }
+        announceStatus("已套用预设：上限 " + preset.maxTurns + " 轮 / " + preset.maxSteps + " 步")
       })
     })
 
@@ -2847,11 +3640,18 @@
       var key = promptPresetKey($("promptPresetLanguage").value, $("promptPresetLength").value)
       var preset = ARCHIVE_PROMPT_PRESETS[key]
       if (!preset) return
+      var prevDoc = clone(state.doc)
+      var prevScope = state.scope
       $("promptSettingsPanel").dataset.promptPreset = key
       $("archiveWholeTurnNote").value = preset.wholeTurnNote
       $("archiveIntraTurnNote").value = preset.intraTurnNote
       $("archiveAckTemplate").value = preset.ackTemplate
-      commitFormToDoc()
+      commitFormToDoc({ skipManualUndo: true })
+      if (configSignature(prevDoc) !== configSignature(state.doc)) {
+        pushUndo("撤销提示词更改", prevDoc, prevScope)
+        state.notice = { text: "已切换折叠提示词预设（可点击「撤销提示词更改」恢复）；保存后生效。", tone: "success" }
+        updateDerivedUi()
+      }
     }
     $("promptPresetLanguage").addEventListener("change", applyPromptPreset)
     $("promptPresetLength").addEventListener("change", applyPromptPreset)
@@ -2860,10 +3660,22 @@
       if (state.saving || state.loading) return
       var key = $("promptSettingsPanel").dataset.promptPreset
       var preset = ARCHIVE_PROMPT_PRESETS[key] || ARCHIVE_PROMPT_PRESETS["zh-default"]
+      var prevDoc = clone(state.doc)
+      var prevScope = state.scope
       $("archiveWholeTurnNote").value = preset.wholeTurnNote
       $("archiveIntraTurnNote").value = preset.intraTurnNote
       $("archiveAckTemplate").value = preset.ackTemplate
-      commitFormToDoc()
+      commitFormToDoc({ skipManualUndo: true })
+      if (configSignature(prevDoc) !== configSignature(state.doc)) {
+        pushUndo("撤销提示词更改", prevDoc, prevScope)
+        state.notice = { text: "已恢复预设折叠提示词（可点击「撤销提示词更改」恢复）；保存后生效。", tone: "success" }
+        updateDerivedUi()
+      }
+    })
+
+    $("optEnabled").addEventListener("change", function () {
+      if (state.saving || state.loading) return
+      announceStatus($("optEnabled").checked ? "已开启当前范围的防超限策略（保存后生效）" : "已关闭当前范围的防超限策略，下方参数作为预配置保留")
     })
 
     $("formFieldset").addEventListener("input", handleFormInteraction)
@@ -2875,11 +3687,88 @@
       }
     })
 
-    $("saveTopButton").addEventListener("click", saveOptions)
+    $("ccEnableTokenTrigger").addEventListener("change", function () {
+      if (state.saving || state.loading) return
+      var enabled = $("ccEnableTokenTrigger").checked
+      var tokenInput = $("ccTriggerInputTokens")
+      tokenInput.disabled = !enabled
+      if (tokenInput.closest(".client-compact-token-input")) {
+        tokenInput.closest(".client-compact-token-input").dataset.disabled = String(!enabled)
+      }
+      if ($("tokenPresetLabel")) {
+        $("tokenPresetLabel").textContent = enabled ? "快选：" : "快选并启用："
+      }
+      if (enabled) {
+        var curVal = Number(tokenInput.value)
+        var validCur = Number.isSafeInteger(curVal) && curVal >= 1000 && curVal <= 10000000
+        if (!validCur) {
+          tokenInput.value = tokenInput.dataset.lastValid || "20000"
+        } else {
+          tokenInput.dataset.lastValid = String(curVal)
+        }
+      } else {
+        var prevVal = Number(tokenInput.value)
+        if (Number.isSafeInteger(prevVal) && prevVal >= 1000 && prevVal <= 10000000) {
+          tokenInput.dataset.lastValid = String(prevVal)
+        }
+        tokenInput.value = ""
+      }
+      commitFormToDoc()
+      announceStatus(enabled ? "已开启按上下文大小触发，当前阈值 " + formatTokenCount(Number(tokenInput.value)) + " tokens" : "已关闭按上下文大小触发")
+    })
+
+    $("ccResetModelTargetsBtn").addEventListener("click", function () {
+      requestScopeAction("clearModelTargets")
+    })
+
+    document.querySelectorAll('input[name="rolloverMode"]').forEach(function (radio) {
+      radio.addEventListener("change", function () {
+        if (!radio.checked) return
+        var isCc = radio.value === "client-compact"
+        if ($("modeAnnouncer")) {
+          $("modeAnnouncer").textContent = isCc
+            ? "已切换到客户端原生压缩模式，已隐藏历史折叠专属设置并显示上下文大小触发选项。"
+            : "已切换到历史折叠模式，已显示历史档案、折叠提示词与会话切换设置。"
+        }
+      })
+    })
+
+    document.addEventListener("keydown", function (event) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key || "").toLowerCase() === "s") {
+        if (state.view !== "settingsPanel") return
+        event.preventDefault()
+        if (state.validationError) {
+          locateValidationError()
+        } else if (!$("saveBottomButton").disabled) {
+          saveOptions()
+        } else if (!state.dirty) {
+          announceStatus("当前无待保存更改")
+        }
+        return
+      }
+      if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.isComposing) {
+        var activeEl = document.activeElement
+        if (activeEl && (activeEl.matches("input, textarea, select") || activeEl.isContentEditable)) return
+        if (document.querySelector("dialog[open]")) return
+        var searchTarget = state.view === "settingsPanel" ? $("providerSearch") : state.view === "diagnosticsPanel" ? $("diagnosticsSearch") : null
+        if (searchTarget && !searchTarget.disabled && !searchTarget.closest("[hidden]")) {
+          event.preventDefault()
+          searchTarget.focus()
+        }
+      }
+    })
+
     $("saveBottomButton").addEventListener("click", saveOptions)
     function requestReload() {
       if (state.saving || state.loading) return
       if (!state.dirty) { loadAll(); return }
+      var scopesEl = $("discardDraftScopes")
+      if (scopesEl) {
+        scopesEl.hidden = state.changedScopes.length === 0
+        scopesEl.textContent = state.changedScopes.length
+          ? "将丢弃以下范围的草稿：" + state.changedScopes.map(scopeLabel).join("、")
+          : ""
+      }
       $("discardDraftDialog").returnValue = ""
       $("discardDraftDialog").showModal()
     }
@@ -2943,8 +3832,12 @@
             off: row.off === true || row.enabled === false || row.disabled === true,
           }
         })
-      renderProviderSelect()
+      state.providersLoadFailed = false
+      renderProviderSelect(true)
+      renderPageView()
     } catch (error) {
+      state.providersLoadFailed = true
+      renderPageView()
       console.warn("session-rollover: providers:list unavailable", error)
     }
   }
@@ -2952,7 +3845,6 @@
   async function loadAll() {
     if (state.saving || state.loading) return
     state.loading = true
-    $("saveTopButton").disabled = true
     $("saveBottomButton").disabled = true
     setConfigBusy()
     state.notice = null
@@ -2965,10 +3857,10 @@
       state.doc = normalizeDocument(raw)
       state.savedSnapshot = JSON.stringify(state.doc)
       state.savedDoc = clone(state.doc)
-      state.undo = null
+      clearUndo()
       if (!state.configLoaded || state.draftReadFailed) await readStoredDrafts()
       state.configLoaded = true
-      state.revealValidation = true
+      state.revealValidation = Boolean(getDocumentValidation(state.doc))
       renderAll()
       await loadProviders()
     } catch (error) {
@@ -2991,7 +3883,6 @@
     var submitted = clone(state.doc)
     setConfigBusy()
     setSaveButtonsBusy(true)
-    $("saveTopButton").disabled = true
     $("saveBottomButton").disabled = true
     setFooterStatus("正在保存至 Magpie…")
     try {
@@ -2999,7 +3890,7 @@
       state.doc = normalizeDocument(saved || submitted)
       state.savedSnapshot = JSON.stringify(state.doc)
       state.savedDoc = clone(state.doc)
-      state.undo = null
+      clearUndo()
       state.notice = { text: "配置已保存并热加载，下一条匹配请求将立即生效。", tone: "success", footer: "已保存" }
       state.saving = false
       renderAll()
