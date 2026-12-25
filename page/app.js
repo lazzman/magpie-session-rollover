@@ -3399,7 +3399,7 @@
       $("retryProvidersBtn").addEventListener("click", function () { loadProviders() })
     }
     if (typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(pointer: fine)").matches) {
-      $("providerSearch").placeholder = "按渠道 ID 或名称筛选（按 / 聚焦，回车选中首项）"
+      $("providerSearch").placeholder = "筛选渠道（/ 聚焦，回车切换）"
     }
     $("retryDraftBackupButton").addEventListener("click", async function () {
       if (state.saving || state.loading || state.recovery) return

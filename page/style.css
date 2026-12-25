@@ -257,6 +257,17 @@ fieldset {
   line-height: 1.55;
 }
 
+.scope-panel > .section-head {
+  align-items: center;
+}
+
+.scope-head-trailing {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
 .scope-bar {
   display: flex;
   flex-wrap: wrap;
@@ -268,10 +279,17 @@ fieldset {
   flex: 1.4 1 260px;
 }
 
+.scope-bar input[type="search"],
+.scope-bar select,
+.scope-bar .btn {
+  height: 38px;
+}
+
 .provider-search { flex: 1 1 100%; }
 .provider-search > span:first-child,
-.scope-select-field > label { font-size: 12px; color: var(--muted); font-weight: 550; }
-.provider-search .field-help:empty { display: none; }
+.scope-select-field > label { font-size: 12px; line-height: 1.35; color: var(--muted); font-weight: 550; }
+#providerSearchStatus:empty { display: none; }
+.search-status-line { margin-top: 6px; }
 .provider-search input { width: 100%; }
 
 .provider-chips {
@@ -331,10 +349,10 @@ fieldset {
   margin: 2px 0 0;
 }
 
-.provider-copy-panel {
-  padding: 6px 10px;
+.provider-copy-panel[open] {
+  padding: 8px 12px 12px;
   border-radius: 8px;
-  border: 1px dashed color-mix(in srgb, var(--accent) 35%, var(--border));
+  border: 1px solid var(--border);
   background: var(--surface);
 }
 
@@ -797,6 +815,12 @@ textarea {
   color: inherit;
   font: inherit;
   font-size: 13.5px;
+}
+
+select {
+  height: 38px;
+  padding: 0 10px;
+  line-height: 1.25;
 }
 
 input::placeholder,
@@ -2556,11 +2580,44 @@ textarea,
 }
 
 .scope-panel .provider-search {
-  flex: 1 1 220px;
+  flex: 0.9 1 210px;
+  max-width: 280px;
 }
 
 .scope-panel .scope-bar > .scope-select-field {
-  flex: 1.4 1 260px;
+  flex: 1.8 1 280px;
+}
+
+.btn-subtle {
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--border);
+  font-weight: 500;
+}
+
+.btn-subtle:hover:not(:disabled) {
+  color: var(--fg);
+  background: var(--surface);
+  border-color: var(--control-border);
+}
+
+.btn-danger-subtle {
+  background: transparent;
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+  font-weight: 500;
+}
+
+.btn-danger-subtle:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+}
+
+.btn-danger-subtle:disabled {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 1;
 }
 
 .scope-panel h2,
@@ -2688,6 +2745,12 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .input-with-unit input[type="number"] {
     min-height: 44px;
   }
+  select,
+  .scope-bar input[type="search"],
+  .scope-bar select,
+  .scope-bar .btn {
+    height: 44px;
+  }
   .token-preset-btn {
     min-width: 44px;
   }
@@ -2718,7 +2781,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .app-shell[data-view="settingsPanel"] .page-header { gap: 4px; padding: 8px 0 4px; }
   .app-shell[data-view="settingsPanel"] .config-section > .section-head > .section-meta { font-size: 12px; line-height: 1.4; }
   .app-shell[data-view="settingsPanel"] .scope-bar { gap: 8px; }
-  .app-shell[data-view="settingsPanel"] .provider-search { flex-basis: 100%; gap: 4px; }
+  .app-shell[data-view="settingsPanel"] .provider-search { flex-basis: 100%; max-width: none; gap: 4px; }
   .app-shell[data-view="settingsPanel"] #providerHint { font-size: 12px; margin-top: 4px; }
   .btn, .btn-sm, .preset-btn, .token-preset-btn, .chip, .protocol-pill, .link-action,
   select, summary,
@@ -2728,6 +2791,10 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .compact-details > summary,
   .input-with-unit input[type="number"],
   input[type="number"], input[type="text"], input[type="search"] { min-height: 44px; }
+  select,
+  .scope-bar input[type="search"],
+  .scope-bar select,
+  .scope-bar .btn { height: 44px; }
   .token-preset-btn { min-width: 44px; }
   .page-footer { padding: 8px 14px; }
   .page-footer-inner { gap: 6px; }

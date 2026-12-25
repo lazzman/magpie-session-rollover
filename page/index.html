@@ -52,13 +52,15 @@
         <section class="scope-panel" id="sharedScopePanel">
           <div class="section-head">
             <h2>作用渠道</h2>
-            <span class="section-meta" id="scopeMeta">当前编辑：全局默认策略</span>
+            <div class="scope-head-trailing">
+              <span class="section-meta" id="scopeMeta">当前编辑：全局默认策略</span>
+              <button type="button" class="btn btn-sm btn-subtle" id="reloadButton" data-settings-only>重新载入配置</button>
+            </div>
           </div>
           <div class="scope-bar">
             <label class="field provider-search" id="providerSearchField" data-settings-only hidden>
               <span>查找渠道</span>
-              <input type="search" id="providerSearch" placeholder="按渠道 ID 或名称筛选，回车选中首项" aria-controls="providerSelect" aria-describedby="providerSearchStatus">
-              <span class="field-help" id="providerSearchStatus" role="status"></span>
+              <input type="search" id="providerSearch" placeholder="筛选渠道（回车切换）" aria-controls="providerSelect" aria-describedby="providerSearchStatus">
             </label>
             <div class="field scope-select-field">
               <label for="providerSelect" id="providerSelectLabel">编辑范围</label>
@@ -66,9 +68,9 @@
                 <option value="__global__">全局默认（所有未单独配置的渠道）</option>
               </select>
             </div>
-            <button type="button" class="btn" id="reloadButton" data-settings-only>重新载入配置</button>
-            <button type="button" class="btn btn-danger" id="removeProviderBtn" hidden>移除此渠道覆盖</button>
+            <button type="button" class="btn btn-danger-subtle" id="removeProviderBtn" hidden>移除此渠道覆盖</button>
           </div>
+          <p class="field-help search-status-line" id="providerSearchStatus" role="status"></p>
           <div class="scope-quick-guide" id="scopeQuickGuide" data-settings-only hidden>
             <span class="scope-quick-label" id="scopeQuickLabel">推荐先选受限渠道：</span>
             <div class="provider-chips" id="scopeQuickChips"></div>
@@ -86,7 +88,7 @@
             <summary id="draftChangesSummary">待保存的渠道</summary>
             <ul id="draftChangesList"></ul>
           </details>
-          <details class="compact-details settings-disclosure provider-copy-panel" id="providerCopyPanel" data-settings-only hidden>
+          <details class="compact-details provider-copy-panel" id="providerCopyPanel" data-settings-only hidden>
             <summary>批量复制当前渠道设置到其他渠道</summary>
             <div class="provider-copy-controls">
               <p class="field-help" id="providerCopySourceNote">请先选择一个渠道作为来源；全局默认策略不可直接复制。</p>
